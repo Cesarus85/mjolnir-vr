@@ -843,6 +843,11 @@ static const struct config_setting config_settings[] =
 		"profile starts at The Pillar of Autumn and opens each level as the one\n"
 		"before it is finished, as on the Xbox. Profiles already made keep their\n"
 		"progress; the console's profile_reset_campaign starts one over." },
+	{ "game.firefight", _config_boolean, "false", "HALO_FIREFIGHT", _environment_value, _platform_all,
+		"true: starting a campaign level (solo or co-op host) runs Firefight\n"
+		"wave defense instead of the mission scripts: defend any position in the\n"
+		"level against escalating waves of the map's own Covenant, Flood or\n"
+		"Sentinel actors, with shared team lives and between-wave supply drops." },
 
 	{ "game.downloaded_maps", _config_string, "\"\"", "HALO_DOWNLOADED_MAPS", _environment_value, _platform_all,
 		"Maps played as downloaded ones, besides those map sharing downloaded:\n"

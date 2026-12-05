@@ -184,6 +184,7 @@ struct game_options;
 #include "units/vehicles.h"
 #include "units/bipeds.h" /* port: bipeds_riding_latch */
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
+#include "firefight.h" /* port: port/linux/game/firefight.c */
 #include "mcc_loading.h" /* port: port/linux/game/mcc_loading.c */
 #ifdef HALO_PROFILE
 #include "profile_console.h" /* port: port/linux/game/profile_console.c */
@@ -386,8 +387,11 @@ void game_tick(
 	profile_scope(game_tick_editor_section, editor_update();)
 	/* port: in network co-op only the host runs the scripts. A client running
 	them would place the map's actors and objects a second time and make
-	decisions that belong to the host. */
-	if (!(network_game_distributed_client() && network_coop_active()))
+	decisions that belong to the host. In Firefight mode, the wave director
+	runs in place of campaign scripts. */
+	if (firefight_active())
+		firefight_update();
+	else if (!(network_game_distributed_client() && network_coop_active()))
 		profile_scope(game_tick_hs_section, hs_update();)
 	profile_scope(game_tick_recorded_animations_section, recorded_animations_update();)
 	profile_scope(game_tick_objects_section, objects_update();)
@@ -720,11 +724,12 @@ void game_initialize_for_new_map(
 
 	game_globals->active = TRUE;
 	objects_place();
-	if (!game_in_editor())
+	if (!game_in_editor() && !firefight_should_start()) /* port: Firefight spawns its own waves */
 		ai_place();
 	/* (the map's objects, placed as on the host: a distributed client's own
 	from now on go elsewhere, port/linux/game/network_objects.c) */
 	network_objects_placed();
+	firefight_initialize_for_new_map(); /* port: port/linux/game/firefight.c */
 	ui_widgets_safe_to_load(TRUE);
 
 	return;
@@ -933,6 +938,7 @@ void game_dispose_from_old_map(
 	hs_dispose_from_old_map();
 	cinematic_dispose_from_old_map();
 	editor_dispose_from_old_map();
+	firefight_dispose_from_old_map(); /* port: port/linux/game/firefight.c */
 	ai_dispose_from_old_map();
 	player_effect_dispose_from_old_map();
 	rumble_dispose_from_old_map();
