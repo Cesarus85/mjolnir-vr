@@ -1674,7 +1674,7 @@ def _server_settings() -> list:
     # Firefight wave defense and allied UNSC Marines (co-op/campaign hosting:
     # firefight.c; menu_functions.c's server_settings_update)
     for ff_index, (ff_key, ff_strings) in enumerate([
-        ("firefight", "OFF|ON"),
+        ("firefight", "OFF|SURVIVAL|FORTRESS|DEFEND ZONE"),
         ("firefight_allies", "OFF|2 MARINES|4 MARINES|6 MARINES"),
     ]):
         extra += _widget(f"{base}/op_{ff_key}", [("width", 512), ("height", 28),
@@ -1752,8 +1752,11 @@ def _server_settings() -> list:
         # server_settings_update)
         "Listed for everyone through the brokers, and on\\nthe master servers with your publisher key.",
         # (FIREFIGHT and FIREFIGHT ALLIES: campaign/co-op wave defense)
-        "Wave defense on this campaign map: defend any spot\\nagainst escalating waves with shared lives and drops.",
+        "Play the normal campaign mission.",
         "Allied UNSC Marines fighting alongside players in\\nFirefight, reinforced between waves (if map has Marines).",
+        "Survival: roam freely against escalating waves.\\nMarines actively follow players; enemies spawn outside.",
+        "Fortress: pick any spot in 15s to lock as your marked\\nfortress. Marines hold it with you; drops land there.",
+        "Defend Zone: hold an auto-marked map zone with your\\nMarines. Relocates to a new zone every 3 waves.",
     ])
     lines = _screen(base, spec, rows, ["server settings update"],
                     ['<on event="created" run="server settings init"/>'], extra, screen_children=[

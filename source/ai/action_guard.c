@@ -54,6 +54,7 @@ symbols in this file:
 #include "ai_communication.h"
 #include "props.h"
 #include "game/game_allegiance.h"
+#include "firefight.h" /* port: port/linux/game/firefight.c */
 
 /* ---------- constants */
 
@@ -794,6 +795,16 @@ action_guard_control(
 	if (actor->meta.timeslice && !actor->meta.swarm)
 	{
 		boolean path_succeeded = FALSE;
+
+		/* port: Firefight allied Marines actively follow players or hold the fortress */
+		if (firefight_ally_guard_point(
+			actor_index,
+			&state_data->guard_point.position,
+			&state_data->guard_point.radius))
+		{
+			state_data->guard_location_type = 2;
+			state_data->guard_point.surface_index = NONE;
+		}
 
 		switch (state_data->guard_location_type)
 		{

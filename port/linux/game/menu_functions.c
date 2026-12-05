@@ -4693,8 +4693,29 @@ tools/port_settings.py) */
 /* (FIREFIGHT and FIREFIGHT ALLIES on campaign/co-op Server Setup: firefight.c) */
 #define SERVER_FIREFIGHT_HELP 17
 #define SERVER_FIREFIGHT_ALLIES_HELP 18
+#define SERVER_FIREFIGHT_SURVIVAL_HELP 19
+#define SERVER_FIREFIGHT_FORTRESS_HELP 20
+#define SERVER_FIREFIGHT_ZONE_HELP 21
 
 static long const server_firefight_allies_values[] = { 0, 2, 4, 6 };
+static char const *const server_firefight_mode_values[] = { "", "survival", "fortress", "zone" };
+
+static short server_firefight_current_index(void)
+{
+	char const *mode;
+
+	if (!config_boolean("game.firefight"))
+		return 0;
+	mode = config_string("game.firefight_mode");
+	if (mode)
+	{
+		if (!csstrcasecmp(mode, "fortress"))
+			return 2;
+		if (!csstrcasecmp(mode, "zone"))
+			return 3;
+	}
+	return 1;
+}
 
 /* whether this machine has a publisher key (read as Server Setup opens) */
 static boolean server_settings_publisher;
@@ -4787,7 +4808,7 @@ static boolean server_settings_initialize(struct widget_instance *list)
 	if ((spinner = named(list, "listing_spinner", 0)) != NULL)
 		spinner->parameters.list.selected_index = server_settings_private() ? 1 : 0;
 	if ((spinner = named(list, "firefight_spinner", 0)) != NULL)
-		spinner->parameters.list.selected_index = config_boolean("game.firefight") ? 1 : 0;
+		spinner->parameters.list.selected_index = server_firefight_current_index();
 	if ((spinner = named(list, "firefight_allies_spinner", 0)) != NULL)
 	{
 		long current = config_integer("game.firefight_allies");
@@ -4917,10 +4938,20 @@ static void server_settings_update(struct widget_instance *list)
 			visible_set(named(list, "op_firefight", 0), cooperative);
 			if (cooperative && (spinner = named(list, "firefight_spinner", 0)) != NULL)
 			{
-				boolean ff = spinner->parameters.list.selected_index != 0;
+				short ff_idx = (short)PIN(spinner->parameters.list.selected_index, 0,
+					(short)NUMBEROF(server_firefight_mode_values) - 1);
+				boolean ff = ff_idx != 0;
 
 				if (ff != (config_boolean("game.firefight") != 0))
 					config_write("game.firefight", ff ? "true" : "false");
+				if (ff)
+				{
+					char const *wanted_mode = server_firefight_mode_values[ff_idx];
+					char const *cur_mode = config_string("game.firefight_mode");
+
+					if (!cur_mode || csstrcasecmp(cur_mode, wanted_mode) != 0)
+						config_write("game.firefight_mode", wanted_mode);
+				}
 			}
 			visible_set(named(list, "op_firefight_allies", 0), cooperative && config_boolean("game.firefight"));
 			if (cooperative && config_boolean("game.firefight") &&
@@ -4943,7 +4974,14 @@ static void server_settings_update(struct widget_instance *list)
 			else if (help && list->focused_child == named(list, "op_voice_options", 0))
 				help->parameters.text_box.string_list_index = COOPERATIVE_VOICE_OPTIONS_HELP;
 			else if (help && list->focused_child == named(list, "op_firefight", 0))
-				help->parameters.text_box.string_list_index = SERVER_FIREFIGHT_HELP;
+			{
+				short ff_idx = server_firefight_current_index();
+
+				help->parameters.text_box.string_list_index =
+					ff_idx == 1 ? SERVER_FIREFIGHT_SURVIVAL_HELP :
+					ff_idx == 2 ? SERVER_FIREFIGHT_FORTRESS_HELP :
+					ff_idx == 3 ? SERVER_FIREFIGHT_ZONE_HELP : SERVER_FIREFIGHT_HELP;
+			}
 			else if (help && list->focused_child == named(list, "op_firefight_allies", 0))
 				help->parameters.text_box.string_list_index = SERVER_FIREFIGHT_ALLIES_HELP;
 			/* (MAP SHARING's, any game's: map_share.c) */

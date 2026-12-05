@@ -125,7 +125,7 @@
 	</widget>
 	<widget name="main_menu/multiplayer_type_select/server_settings/firefight_label" type="text" controller="1" width="270" height="22" string_list="main_menu/multiplayer_type_select/server_settings/labels" string_index="14" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="4">
 	</widget>
-	<widget name="main_menu/multiplayer_type_select/server_settings/firefight_spinner" type="spinner" top="2" width="206" height="20" flags="pass_unhandled_to_focused_child left_right_tabs_items" strings="OFF|ON" font="ui\large_ui" color="#FF2896FF" align="center" text_y="1" header_bitmap="bitmaps/arrow_sm_left" footer_bitmap="bitmaps/arrow_sm_right" header_bounds="7 -13 19 -7" footer_bounds="7 208 19 214">
+	<widget name="main_menu/multiplayer_type_select/server_settings/firefight_spinner" type="spinner" top="2" width="206" height="20" flags="pass_unhandled_to_focused_child left_right_tabs_items" strings="OFF|SURVIVAL|FORTRESS|DEFEND ZONE" font="ui\large_ui" color="#FF2896FF" align="center" text_y="1" header_bitmap="bitmaps/arrow_sm_left" footer_bitmap="bitmaps/arrow_sm_right" header_bounds="7 -13 19 -7" footer_bounds="7 208 19 214">
 		<on event="left_mouse" run="mouse spinner 1wide click"/>
 	</widget>
 	<widget name="main_menu/multiplayer_type_select/server_settings/op_firefight_allies" width="512" height="28" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/option_bkds" color="#FF2896FF">
@@ -247,8 +247,11 @@
 		<string text="Players from the Server Browser must type it to\njoin (an invite link needs none). Enter sets it."/>
 		<string text="Sharing Custom Edition maps and MCC packages\nwith joining players, and how fast."/>
 		<string text="Listed for everyone through the brokers, and on\nthe master servers with your publisher key."/>
-		<string text="Wave defense on this campaign map: defend any spot\nagainst escalating waves with shared lives and drops."/>
+		<string text="Play the normal campaign mission."/>
 		<string text="Allied UNSC Marines fighting alongside players in\nFirefight, reinforced between waves (if map has Marines)."/>
+		<string text="Survival: roam freely against escalating waves.\nMarines actively follow players; enemies spawn outside."/>
+		<string text="Fortress: pick any spot in 15s to lock as your marked\nfortress. Marines hold it with you; drops land there."/>
+		<string text="Defend Zone: hold an auto-marked map zone with your\nMarines. Relocates to a new zone every 3 waves."/>
 	</strings>
 	<widget name="main_menu/multiplayer_type_select/server_settings/coop_options/coop_options_screen" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">
 		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/header_coop_options"/>

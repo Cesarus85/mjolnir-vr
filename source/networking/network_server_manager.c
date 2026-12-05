@@ -1645,7 +1645,7 @@ static void network_game_server_list(
 		size_t length;
 
 		if (firefight_enabled())
-			snprintf(gametype, sizeof(gametype), "Firefight %s", difficulty_names[game->difficulty]);
+			snprintf(gametype, sizeof(gametype), "%s %s", firefight_mode_label(), difficulty_names[game->difficulty]);
 		else
 		{
 			length = strlen(gametype);
@@ -1817,7 +1817,7 @@ boolean network_game_server_idle(
 		/* (a game type without a name of its own: its kind's) */
 		if (!server->game.variant.game_engine_index && firefight_enabled())
 		{
-			csstrncpy(mode, "Firefight", sizeof(mode) - 1);
+			csstrncpy(mode, firefight_mode_label(), sizeof(mode) - 1);
 			mode[sizeof(mode) - 1] = 0;
 		}
 		else if (!mode[0])

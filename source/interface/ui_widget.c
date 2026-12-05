@@ -8429,8 +8429,26 @@ static void ui_vr_options_change(
 			(short)NUMBEROF(vr_voice_chats)) % (short)NUMBEROF(vr_voice_chats)]);
 		break;
 	case _vr_option_firefight:
-		config_write_boolean("game.firefight", !config_boolean("game.firefight"));
+	{
+		static char const *const ff_modes[] = { NULL, "survival", "fortress", "zone" };
+		short idx = 0;
+
+		if (config_boolean("game.firefight"))
+		{
+			char const *mode = config_string("game.firefight_mode");
+
+			idx = 1;
+			if (mode && !csstrcasecmp(mode, "fortress"))
+				idx = 2;
+			else if (mode && !csstrcasecmp(mode, "zone"))
+				idx = 3;
+		}
+		idx = (short)((idx + change + (short)NUMBEROF(ff_modes)) % (short)NUMBEROF(ff_modes));
+		config_write_boolean("game.firefight", idx != 0);
+		if (idx != 0)
+			config_write("game.firefight_mode", ff_modes[idx]);
 		break;
+	}
 	case _vr_option_firefight_allies:
 	{
 		static long const ally_counts[] = { 0, 2, 4, 6 };
@@ -9165,9 +9183,20 @@ static void ui_vr_options_render(
 			snprintf(value, sizeof(value), "%s", vr_voice_chat_names[ui_vr_options_voice_chat()]);
 			break;
 		case _vr_option_firefight:
+		{
+			char const *mode = config_string("game.firefight_mode");
+
 			label = "Firefight (campaign)";
-			snprintf(value, sizeof(value), "%s", config_boolean("game.firefight") ? "On" : "Off");
+			if (!config_boolean("game.firefight"))
+				snprintf(value, sizeof(value), "Off");
+			else if (mode && !csstrcasecmp(mode, "fortress"))
+				snprintf(value, sizeof(value), "Fortress");
+			else if (mode && !csstrcasecmp(mode, "zone"))
+				snprintf(value, sizeof(value), "Defend Zone");
+			else
+				snprintf(value, sizeof(value), "Survival");
 			break;
+		}
 		case _vr_option_firefight_allies:
 		{
 			long allies = config_integer("game.firefight_allies");

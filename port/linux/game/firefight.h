@@ -11,9 +11,22 @@ at its existing network version so unmodified OpenCE clients can join.
 #define HALO_FIREFIGHT_H
 
 #include "cseries.h"
+#include "math/real_math.h"
+
+enum
+{
+	_firefight_mode_survival = 0,
+	_firefight_mode_fortress,
+	_firefight_mode_zone,
+	NUMBER_OF_FIREFIGHT_MODES
+};
 
 /* whether game.firefight is turned on in settings */
 boolean firefight_enabled(void);
+/* configured Firefight objective mode (_firefight_mode_*) */
+short firefight_configured_mode(void);
+/* short label for the server browser ("Firefight", "Firefight Fortress", "Firefight Zone") */
+char const *firefight_mode_label(void);
 /* whether Firefight should activate for the campaign map being loaded */
 boolean firefight_should_start(void);
 /* whether Firefight is active in the current game (solo or co-op host) */
@@ -21,6 +34,9 @@ boolean firefight_active(void);
 /* whether this actor should use Firefight's relentless advance behavior
 (enemies only, never allied Marines) */
 boolean firefight_actor_charges(long actor_index);
+/* if actor_index is an allied Firefight Marine, fills its desired rally/guard
+point and arrival radius and returns TRUE (action_guard.c, action_fight.c) */
+boolean firefight_ally_guard_point(long actor_index, real_point3d *out_point, real *out_radius);
 /* set up wave pools, spawn points and initial prep phase on map load */
 void firefight_initialize_for_new_map(void);
 /* release state when leaving a map */
