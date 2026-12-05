@@ -485,6 +485,8 @@ static void firefight_discover_encounters_and_spawns(
 	short fallback_squad = 0;
 	short fallback_team = NONE;
 	long fallback_ally_encounter = NONE;
+	long spare_ally_bsp = NONE;
+	long spare_ally_any = NONE;
 	long braindead_ally_encounter = NONE;
 
 	firefight.encounter_index = NONE;
@@ -499,23 +501,28 @@ static void firefight_discover_encounters_and_spawns(
 			&scenario->ai_encounters, enc_index, struct encounter_definition);
 		short bsp_index;
 		long sq_index, fp_index;
+		boolean in_active_bsp;
+		boolean braindead;
+		boolean is_human_team;
 		boolean is_enemy;
+		long datum = NONE;
 
 		if (!enc_def)
 			continue;
 		bsp_index = TEST_FLAG(enc_def->flags, _encounter_manual_structure_bsp_index_bit) ?
 			enc_def->manual_structure_bsp_reference_index :
 			enc_def->runtime_structure_bsp_reference_index;
-		is_enemy = enc_def->team_index != _game_team_human &&
-			enc_def->team_index != _game_team_player &&
-			game_team_is_enemy(_game_team_player, enc_def->team_index);
+		in_active_bsp = (bsp_index == global_structure_bsp_index || bsp_index == NONE);
+		braindead = TEST_FLAG(enc_def->flags, _encounter_braindead_bit);
+		is_human_team = enc_def->team_index == _game_team_human ||
+			enc_def->team_index == _game_team_player ||
+			game_team_is_ally(_game_team_player, enc_def->team_index);
+		is_enemy = !is_human_team && game_team_is_enemy(_game_team_player, enc_def->team_index);
 
-		/* pick a valid enemy encounter to own our Firefight actors */
-		if (is_enemy && enc_def->squads.count > 0 && !TEST_FLAG(enc_def->flags, _encounter_braindead_bit))
+		if (enc_def->squads.count > 0)
 		{
 			struct data_iterator enc_iter;
 			struct encounter_datum *enc_datum;
-			long datum = NONE;
 
 			data_iterator_new(&enc_iter, encounter_data);
 			while ((enc_datum = (struct encounter_datum *)data_iterator_next(&enc_iter)) != NULL)
@@ -526,48 +533,50 @@ static void firefight_discover_encounters_and_spawns(
 					break;
 				}
 			}
+		}
 
-			if (datum != NONE && firefight.encounter_index == NONE &&
-				(bsp_index == global_structure_bsp_index || bsp_index == NONE))
+		/* pick a valid enemy encounter to own our Firefight actors */
+		if (datum != NONE && is_enemy && !braindead)
+		{
+			if (firefight.encounter_index == NONE && in_active_bsp)
 			{
 				firefight.encounter_index = datum;
 				firefight.squad_index = 0;
 				firefight.encounter_team = enc_def->team_index;
 			}
-			else if (datum != NONE && fallback_encounter == NONE)
+			else if (fallback_encounter == NONE)
 			{
 				fallback_encounter = datum;
 				fallback_squad = 0;
 				fallback_team = enc_def->team_index;
 			}
 		}
-		else if ((enc_def->team_index == _game_team_human || enc_def->team_index == _game_team_player ||
-			game_team_is_ally(_game_team_player, enc_def->team_index)) &&
-			enc_def->squads.count > 0)
-		{
-			struct data_iterator enc_iter;
-			struct encounter_datum *enc_datum;
-			long datum = NONE;
-			boolean braindead = TEST_FLAG(enc_def->flags, _encounter_braindead_bit);
 
-			data_iterator_new(&enc_iter, encounter_data);
-			while ((enc_datum = (struct encounter_datum *)data_iterator_next(&enc_iter)) != NULL)
+		/* pick a distinct encounter for allied UNSC Marines; most campaign maps
+		leave encounter team_index as _game_team_default (0) and assign teams at
+		runtime, so any unused second encounter in the active BSP works once its
+		runtime team_index is set to _game_team_human */
+		if (datum != NONE && datum != firefight.encounter_index)
+		{
+			if (is_human_team)
 			{
-				if (DATUM_INDEX_TO_ABSOLUTE_INDEX(enc_iter.datum_index) == enc_index)
-				{
-					datum = enc_iter.datum_index;
-					break;
-				}
-			}
-			if (datum != NONE)
-			{
-				if (!braindead && firefight.ally_encounter_index == NONE &&
-					(bsp_index == global_structure_bsp_index || bsp_index == NONE))
+				if (!braindead && firefight.ally_encounter_index == NONE && in_active_bsp)
 					firefight.ally_encounter_index = datum;
 				else if (!braindead && fallback_ally_encounter == NONE)
 					fallback_ally_encounter = datum;
 				else if (braindead && braindead_ally_encounter == NONE)
 					braindead_ally_encounter = datum;
+			}
+			else if (!braindead)
+			{
+				if (spare_ally_bsp == NONE && in_active_bsp)
+					spare_ally_bsp = datum;
+				else if (spare_ally_any == NONE)
+					spare_ally_any = datum;
+			}
+			else if (braindead_ally_encounter == NONE)
+			{
+				braindead_ally_encounter = datum;
 			}
 		}
 
@@ -605,10 +614,16 @@ static void firefight_discover_encounters_and_spawns(
 		firefight.squad_index = fallback_squad;
 		firefight.encounter_team = fallback_team;
 	}
-	if (firefight.ally_encounter_index == NONE)
+	if (firefight.ally_encounter_index == NONE || firefight.ally_encounter_index == firefight.encounter_index)
 		firefight.ally_encounter_index = fallback_ally_encounter;
-	if (firefight.ally_encounter_index == NONE)
+	if (firefight.ally_encounter_index == NONE || firefight.ally_encounter_index == firefight.encounter_index)
+		firefight.ally_encounter_index = spare_ally_bsp;
+	if (firefight.ally_encounter_index == NONE || firefight.ally_encounter_index == firefight.encounter_index)
+		firefight.ally_encounter_index = spare_ally_any;
+	if (firefight.ally_encounter_index == NONE || firefight.ally_encounter_index == firefight.encounter_index)
 		firefight.ally_encounter_index = braindead_ally_encounter;
+	if (firefight.ally_encounter_index == firefight.encounter_index)
+		firefight.ally_encounter_index = NONE;
 }
 
 static void firefight_discover_supplies(
@@ -679,6 +694,13 @@ static void firefight_configure_encounter(
 	encounter = encounter_try_and_get(firefight.encounter_index);
 	if (!encounter)
 		return;
+	if (encounter->team_index == _game_team_default ||
+		encounter->team_index == _game_team_human ||
+		encounter->team_index == _game_team_player)
+	{
+		encounter->team_index = _game_team_covenant;
+		ai_update_team_status();
+	}
 	encounter->force_active = TRUE;
 	encounter->active = TRUE;
 	encounter->blind = FALSE;
@@ -701,6 +723,11 @@ static void firefight_configure_ally_encounter(
 	encounter = encounter_try_and_get(firefight.ally_encounter_index);
 	if (!encounter)
 		return;
+	if (encounter->team_index != _game_team_human)
+	{
+		encounter->team_index = _game_team_human;
+		ai_update_team_status();
+	}
 	encounter->force_active = TRUE;
 	encounter->active = TRUE;
 	encounter->blind = FALSE;
@@ -791,6 +818,7 @@ static void firefight_reinforce_allies(
 			platform_log("Firefight: actor_place failed for ally %d", (int)firefight.ally_count);
 			break;
 		}
+		actor_set_team(actor_index, _game_team_human);
 		actor_braindead(actor_index, FALSE);
 		actor_set_active(actor_index, TRUE);
 		actor = actor_get(actor_index);
