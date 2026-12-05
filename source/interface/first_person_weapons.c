@@ -1937,11 +1937,11 @@ static void first_person_weapon_vr_arms(
 	{
 		if (halo_vr_free_hand(local_player_index, hand_position, hand_forward, hand_up))
 		{
-			/* (rigid: the hand and its arm carried to the controller now;
-			bent, the arm is solved to it first, below, and the hand turned
-			after, as HaloCE-Quest-VR does: turned first, the solve's swing
-			turned it on and the arm's skin stretched) */
-			if (rigid)
+			/* (rigid or hands-only: the arm is not solved below, so carry the
+			hand to the controller now; bent, the arm is solved to it first,
+			below, and the hand turned after, as HaloCE-Quest-VR does: turned
+			first, the solve's swing turned it on and the arm's skin stretched) */
+			if (rigid || body == HALO_VR_BODY_HANDS)
 				vr_left_hand_free(&vr_arm_skeleton, node_matrices, rigid, hand_position, hand_forward, hand_up);
 			left_free = TRUE;
 		}
