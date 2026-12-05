@@ -8345,6 +8345,7 @@ static boolean ui_vr_options_screen(
 	headset with debug.vr_options, to check the pages) */
 	return (halo_vr_active() || config_boolean("debug.vr_options")) && screen && screen->name &&
 		(main_menu_screen_is_active() || strstr(screen->name, "pause_game") != NULL ||
+			strstr(screen->name, "server_settings_screen") != NULL ||
 			strcmp(screen->name, "main_menu") == 0);
 }
 

@@ -83,7 +83,7 @@ enum
 	FIREFIGHT_RESTART_PREP_TICKS = 8 * TICKS_PER_SECOND,
 	FIREFIGHT_INTERMISSION_TICKS = 10 * TICKS_PER_SECOND,
 	FIREFIGHT_SPAWN_INTERVAL_TICKS = 15,
-	FIREFIGHT_AGGRO_INTERVAL_TICKS = 60,
+	FIREFIGHT_AGGRO_INTERVAL_TICKS = 45,
 	FIREFIGHT_STUCK_CHECK_TICKS = 150,
 	FIREFIGHT_STUCK_LIMIT_CHECKS = 5,
 	FIREFIGHT_NAVPOINT_THRESHOLD = 3,
@@ -99,10 +99,10 @@ enum
 	_firefight_phase_intermission,
 };
 
-#define FIREFIGHT_MIN_SPAWN_DISTANCE 6.0f
-#define FIREFIGHT_IDEAL_MIN_DISTANCE 11.0f
-#define FIREFIGHT_IDEAL_MAX_DISTANCE 30.0f
-#define FIREFIGHT_MAX_SPAWN_DISTANCE 58.0f
+#define FIREFIGHT_MIN_SPAWN_DISTANCE 7.0f
+#define FIREFIGHT_IDEAL_MIN_DISTANCE 10.0f
+#define FIREFIGHT_IDEAL_MAX_DISTANCE 22.0f
+#define FIREFIGHT_MAX_SPAWN_DISTANCE 38.0f
 #define FIREFIGHT_STUCK_MOVE_EPSILON 0.45f
 #define FIREFIGHT_STUCK_PLAYER_DISTANCE 20.0f
 #define FIREFIGHT_LOS_FLAGS (FLAG(_collision_test_structure_bit) | FLAG(_collision_test_objects_bit) | \
@@ -154,8 +154,9 @@ static struct
 	short last_remaining_announced;
 	boolean starting_gear_checked;
 
-	/* player death tracking */
+	/* player death & join-in-progress tracking */
 	boolean player_was_alive[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
+	boolean player_seen[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 
 	/* active wave enemies */
 	struct firefight_enemy enemies[FIREFIGHT_MAX_ACTIVE];
@@ -604,6 +605,15 @@ static void firefight_push_aggro(
 		prop_index = prop_get_base_by_unit_index(enemy->actor_index, nearest_unit, TRUE, FALSE);
 		if (prop_index != NONE)
 			actor_handle_unit_effect(enemy->actor_index, prop_index, FIREFIGHT_UNIT_EFFECT_MAGIC_SIGHT);
+		{
+			struct actor_datum *actor = actor_get(enemy->actor_index);
+
+			if (actor)
+			{
+				actor->external_orders.disable_charging = FALSE;
+				actor->emotions.forced_to_charge = TRUE;
+			}
+		}
 	}
 }
 
@@ -900,7 +910,9 @@ static boolean firefight_spawn_one_enemy(
 		slot->stuck_checks = 0;
 		slot->last_position = unit->object.position;
 	}
-	/* immediately alert the newly spawned enemy to the players */
+	/* immediately alert and push the newly spawned enemy toward the players */
+	actor->external_orders.disable_charging = FALSE;
+	actor->emotions.forced_to_charge = TRUE;
 	{
 		long player_units[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 		short player_count = firefight_living_players(NULL, player_units, HALO_PORT_MAXIMUM_NETWORK_PLAYERS);
@@ -1164,6 +1176,21 @@ static void firefight_track_player_deaths(
 
 			alive = unit && !TEST_FLAG(unit->object.damage_flags, _object_dead_bit);
 		}
+		if (!firefight.player_seen[slot] && alive)
+		{
+			firefight.player_seen[slot] = TRUE;
+			if (game_time_get() > 3 * TICKS_PER_SECOND)
+			{
+				char message[160];
+				short remaining = (short)(firefight.remaining_to_spawn + firefight.enemy_count);
+
+				firefight_ensure_players_armed();
+				snprintf(message, sizeof(message),
+					"Reinforcement joined! Wave %d - %d enemies left (Lives: %d)",
+					(int)firefight.wave, (int)remaining, (int)firefight.lives);
+				firefight_announce(message);
+			}
+		}
 		if (firefight.player_was_alive[slot] && !alive)
 		{
 			char message[128];
@@ -1179,12 +1206,18 @@ static void firefight_track_player_deaths(
 
 /* ---------- public API */
 
+boolean firefight_enabled(
+	void)
+{
+	return config_boolean("game.firefight") != 0;
+}
+
 boolean firefight_should_start(
 	void)
 {
 	struct scenario *scenario = global_scenario_get();
 
-	return config_boolean("game.firefight") != 0 &&
+	return firefight_enabled() &&
 		!network_game_distributed_client() &&
 		scenario != NULL &&
 		scenario->type == _scenario_type_solo;

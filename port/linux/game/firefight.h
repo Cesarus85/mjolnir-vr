@@ -12,6 +12,8 @@ at its existing network version so unmodified OpenCE clients can join.
 
 #include "cseries.h"
 
+/* whether game.firefight is turned on in settings */
+boolean firefight_enabled(void);
 /* whether Firefight should activate for the campaign map being loaded */
 boolean firefight_should_start(void);
 /* whether Firefight is active in the current game (solo or co-op host) */
