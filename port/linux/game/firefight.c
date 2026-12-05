@@ -485,6 +485,7 @@ static void firefight_discover_encounters_and_spawns(
 	short fallback_squad = 0;
 	short fallback_team = NONE;
 	long fallback_ally_encounter = NONE;
+	long braindead_ally_encounter = NONE;
 
 	firefight.encounter_index = NONE;
 	firefight.squad_index = 0;
@@ -505,7 +506,9 @@ static void firefight_discover_encounters_and_spawns(
 		bsp_index = TEST_FLAG(enc_def->flags, _encounter_manual_structure_bsp_index_bit) ?
 			enc_def->manual_structure_bsp_reference_index :
 			enc_def->runtime_structure_bsp_reference_index;
-		is_enemy = game_team_is_enemy(_game_team_player, enc_def->team_index);
+		is_enemy = enc_def->team_index != _game_team_human &&
+			enc_def->team_index != _game_team_player &&
+			game_team_is_enemy(_game_team_player, enc_def->team_index);
 
 		/* pick a valid enemy encounter to own our Firefight actors */
 		if (is_enemy && enc_def->squads.count > 0 && !TEST_FLAG(enc_def->flags, _encounter_braindead_bit))
@@ -540,11 +543,12 @@ static void firefight_discover_encounters_and_spawns(
 		}
 		else if ((enc_def->team_index == _game_team_human || enc_def->team_index == _game_team_player ||
 			game_team_is_ally(_game_team_player, enc_def->team_index)) &&
-			enc_def->squads.count > 0 && !TEST_FLAG(enc_def->flags, _encounter_braindead_bit))
+			enc_def->squads.count > 0)
 		{
 			struct data_iterator enc_iter;
 			struct encounter_datum *enc_datum;
 			long datum = NONE;
+			boolean braindead = TEST_FLAG(enc_def->flags, _encounter_braindead_bit);
 
 			data_iterator_new(&enc_iter, encounter_data);
 			while ((enc_datum = (struct encounter_datum *)data_iterator_next(&enc_iter)) != NULL)
@@ -555,11 +559,16 @@ static void firefight_discover_encounters_and_spawns(
 					break;
 				}
 			}
-			if (datum != NONE && firefight.ally_encounter_index == NONE &&
-				(bsp_index == global_structure_bsp_index || bsp_index == NONE))
-				firefight.ally_encounter_index = datum;
-			else if (datum != NONE && fallback_ally_encounter == NONE)
-				fallback_ally_encounter = datum;
+			if (datum != NONE)
+			{
+				if (!braindead && firefight.ally_encounter_index == NONE &&
+					(bsp_index == global_structure_bsp_index || bsp_index == NONE))
+					firefight.ally_encounter_index = datum;
+				else if (!braindead && fallback_ally_encounter == NONE)
+					fallback_ally_encounter = datum;
+				else if (braindead && braindead_ally_encounter == NONE)
+					braindead_ally_encounter = datum;
+			}
 		}
 
 		/* collect valid AI positions across all encounters for perimeter spawning */
@@ -598,6 +607,8 @@ static void firefight_discover_encounters_and_spawns(
 	}
 	if (firefight.ally_encounter_index == NONE)
 		firefight.ally_encounter_index = fallback_ally_encounter;
+	if (firefight.ally_encounter_index == NONE)
+		firefight.ally_encounter_index = braindead_ally_encounter;
 }
 
 static void firefight_discover_supplies(
@@ -734,7 +745,11 @@ static void firefight_reinforce_allies(
 	if (desired <= firefight.ally_count)
 		return;
 	if (firefight.ally_variant_count <= 0 || firefight.ally_encounter_index == NONE)
+	{
+		platform_log("Firefight: cannot spawn %d allies (variants=%d, ally_enc=%ld)",
+			(int)desired, (int)firefight.ally_variant_count, (long)firefight.ally_encounter_index);
 		return;
+	}
 	player_count = firefight_living_players(players, NULL, HALO_PORT_MAXIMUM_NETWORK_PLAYERS);
 	if (player_count <= 0)
 		return;
@@ -753,6 +768,7 @@ static void firefight_reinforce_allies(
 		if (!coop_enemies_spread_position(&anchor, (short)(firefight.ally_count + 1), NULL, &location.position) &&
 			!coop_enemies_fallback_position(&anchor, (short)(firefight.ally_count + 1), &location.position))
 		{
+			platform_log("Firefight: no free spot near player for ally %d", (int)firefight.ally_count);
 			break;
 		}
 		location.facing = (real)(firefight_rand() % 360) * (_pi / 180.0f);
@@ -771,7 +787,11 @@ static void firefight_reinforce_allies(
 			FALSE,
 			0);
 		if (actor_index == NONE)
+		{
+			platform_log("Firefight: actor_place failed for ally %d", (int)firefight.ally_count);
 			break;
+		}
+		actor_braindead(actor_index, FALSE);
 		actor_set_active(actor_index, TRUE);
 		actor = actor_get(actor_index);
 		unit = actor && actor->meta.unit_index != NONE ?
@@ -1530,6 +1550,11 @@ void firefight_initialize_for_new_map(
 	if (!firefight_should_start() || !scenario)
 		return;
 
+	/* establish player <-> human alliance that mission scripts normally set
+	(hs_update is held back in Firefight), so human encounters are recognized
+	as allies and Marines never treat players as enemies */
+	game_allegiance_create(_game_team_player, FALSE, _game_team_human, FALSE, 0, 0, FALSE);
+
 	firefight_discover_variants(scenario);
 	firefight_discover_encounters_and_spawns(scenario);
 	firefight_discover_supplies(scenario);
@@ -1559,11 +1584,11 @@ void firefight_initialize_for_new_map(
 	firefight.rng ^= (unsigned long)game_difficulty_level_get() * 2654435761UL ^
 		(unsigned long)firefight.spawn_point_count * 40503UL ^ (unsigned long)total_variants * 1337UL;
 
-	platform_log("Firefight: active (%d variants: T0=%d T1=%d T2=%d T3=%d; %d ally variants; %d spawn spots; %d weapons)",
+	platform_log("Firefight: active (%d variants: T0=%d T1=%d T2=%d T3=%d; %d ally variants, ally_enc=%ld; %d spawn spots; %d weapons)",
 		(int)total_variants,
 		(int)firefight.tiers[0].count, (int)firefight.tiers[1].count,
 		(int)firefight.tiers[2].count, (int)firefight.tiers[3].count,
-		(int)firefight.ally_variant_count,
+		(int)firefight.ally_variant_count, (long)firefight.ally_encounter_index,
 		(int)firefight.spawn_point_count, (int)firefight.weapon_tag_count);
 	{
 		char message[160];
@@ -1581,6 +1606,7 @@ void firefight_dispose_from_old_map(
 		firefight_clear_navpoints();
 	csmemset(&firefight, 0, sizeof(firefight));
 	firefight.encounter_index = NONE;
+	firefight.ally_encounter_index = NONE;
 }
 
 void firefight_update(

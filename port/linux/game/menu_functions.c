@@ -131,6 +131,7 @@ void event_manager_post_button(short controller_index, short button_index);
 int config_text(char const *name, char *text, unsigned int size);
 int config_write(char const *name, char const *value);
 int config_boolean(char const *name);
+long config_integer(char const *name);
 int config_default(char const *name, char *text, unsigned int size);
 char const *config_string(char const *name);
 void platform_display_apply(void);
@@ -4689,6 +4690,11 @@ tools/port_settings.py) */
 #define MAP_SHARE_OPTIONS_HELP 15
 /* (LISTING's PUBLIC on a machine with a publisher key: server_master.c) */
 #define SERVER_LISTING_PUBLISHER_HELP 16
+/* (FIREFIGHT and FIREFIGHT ALLIES on campaign/co-op Server Setup: firefight.c) */
+#define SERVER_FIREFIGHT_HELP 17
+#define SERVER_FIREFIGHT_ALLIES_HELP 18
+
+static long const server_firefight_allies_values[] = { 0, 2, 4, 6 };
 
 /* whether this machine has a publisher key (read as Server Setup opens) */
 static boolean server_settings_publisher;
@@ -4780,6 +4786,18 @@ static boolean server_settings_initialize(struct widget_instance *list)
 	back from an option's screen) */
 	if ((spinner = named(list, "listing_spinner", 0)) != NULL)
 		spinner->parameters.list.selected_index = server_settings_private() ? 1 : 0;
+	if ((spinner = named(list, "firefight_spinner", 0)) != NULL)
+		spinner->parameters.list.selected_index = config_boolean("game.firefight") ? 1 : 0;
+	if ((spinner = named(list, "firefight_allies_spinner", 0)) != NULL)
+	{
+		long current = config_integer("game.firefight_allies");
+		short idx = 0;
+
+		while (idx + 1 < (short)NUMBEROF(server_firefight_allies_values) &&
+			server_firefight_allies_values[idx] < current)
+			idx++;
+		spinner->parameters.list.selected_index = idx;
+	}
 	p2p_set_hosting_public(multiplayer.mode == _multiplayer_mode_host_internet && !server_settings_private());
 	{
 		unsigned char public_key[SERVER_MASTER_PUBLIC_KEY_SIZE];
@@ -4896,10 +4914,38 @@ static void server_settings_update(struct widget_instance *list)
 
 			visible_set(named(list, "op_coop_options", 0), cooperative);
 			visible_set(named(list, "op_voice_options", 0), cooperative);
+			visible_set(named(list, "op_firefight", 0), cooperative);
+			if (cooperative && (spinner = named(list, "firefight_spinner", 0)) != NULL)
+			{
+				boolean ff = spinner->parameters.list.selected_index != 0;
+
+				if (ff != (config_boolean("game.firefight") != 0))
+					config_write("game.firefight", ff ? "true" : "false");
+			}
+			visible_set(named(list, "op_firefight_allies", 0), cooperative && config_boolean("game.firefight"));
+			if (cooperative && config_boolean("game.firefight") &&
+				(spinner = named(list, "firefight_allies_spinner", 0)) != NULL)
+			{
+				short idx = (short)PIN(spinner->parameters.list.selected_index, 0,
+					(short)NUMBEROF(server_firefight_allies_values) - 1);
+				long wanted = server_firefight_allies_values[idx];
+
+				if (wanted != config_integer("game.firefight_allies"))
+				{
+					char count_text[16];
+
+					snprintf(count_text, sizeof(count_text), "%ld", wanted);
+					config_write("game.firefight_allies", count_text);
+				}
+			}
 			if (help && list->focused_child == named(list, "op_coop_options", 0))
 				help->parameters.text_box.string_list_index = COOPERATIVE_OPTIONS_HELP;
 			else if (help && list->focused_child == named(list, "op_voice_options", 0))
 				help->parameters.text_box.string_list_index = COOPERATIVE_VOICE_OPTIONS_HELP;
+			else if (help && list->focused_child == named(list, "op_firefight", 0))
+				help->parameters.text_box.string_list_index = SERVER_FIREFIGHT_HELP;
+			else if (help && list->focused_child == named(list, "op_firefight_allies", 0))
+				help->parameters.text_box.string_list_index = SERVER_FIREFIGHT_ALLIES_HELP;
 			/* (MAP SHARING's, any game's: map_share.c) */
 			else if (help && list->focused_child == named(list, "op_map_share_options", 0))
 				help->parameters.text_box.string_list_index = MAP_SHARE_OPTIONS_HELP;
