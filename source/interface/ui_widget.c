@@ -2315,6 +2315,10 @@ void ui_widget_delete(
 		"c:\\halo\\SOURCE\\interface\\ui_widget.c",
 		469,
 		widget && widget_globals.initialized);
+	/* port: guard against re-entering ui_widget_delete when a _widget_event_deleted
+	handler launches a widget (e.g. Save & Quit's warning_saving_file_screen) */
+	if (widget->delete_recursion_lock)
+		return;
 	if (column_remembered_list == widget || column_remembered_row == widget)
 	{
 		column_remembered_list = NULL;
