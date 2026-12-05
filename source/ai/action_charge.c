@@ -481,8 +481,8 @@ boolean action_charge_perform(
 					minimum_range = firing_variant_definition->ranged_combat.combat_range_lower_bound;
 					maximum_range = firing_variant_definition->ranged_combat.combat_range_upper_bound;
 				}
-				/* port: keep Firefight waves pushing close to the players' fortress */
-				if (firefight_active())
+				/* port: keep Firefight enemy waves pushing close to the players' fortress */
+				if (firefight_actor_charges(actor_index))
 				{
 					minimum_range = MIN(minimum_range, 5.0f);
 					maximum_range = MIN(maximum_range, 10.0f);

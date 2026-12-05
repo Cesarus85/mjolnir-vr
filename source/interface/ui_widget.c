@@ -7963,6 +7963,7 @@ enum
 	_vr_option_fingers,
 	_vr_option_voice_chat,
 	_vr_option_firefight,
+	_vr_option_firefight_allies,
 	/* (the game's actions on the buttons, HALO_VR_ACTION_*'s order) */
 	_vr_option_button_first,
 	_vr_option_button_last = _vr_option_button_first + HALO_VR_ACTION_COUNT - 1,
@@ -8015,7 +8016,7 @@ static short const vr_option_pages[NUMBER_OF_VR_OPTION_PAGES][VR_OPTIONS_PER_PAG
 {
 	{ _vr_option_handedness, _vr_option_mirror_controls, _vr_option_laser, _vr_option_crosshair,
 		_vr_option_motion_tracker, _vr_option_body, _vr_option_fingers, _vr_option_wheel,
-		_vr_option_voice_chat, _vr_option_firefight, NONE, NONE },
+		_vr_option_voice_chat, _vr_option_firefight, _vr_option_firefight_allies, NONE },
 	{ _vr_option_turning, _vr_option_snap_angle, _vr_option_smooth_speed, _vr_option_vignette,
 		_vr_option_foot_vignette, _vr_option_foot_vignette_strength,
 		NONE, NONE, NONE, NONE, NONE, NONE },
@@ -8426,6 +8427,20 @@ static void ui_vr_options_change(
 	case _vr_option_firefight:
 		config_write_boolean("game.firefight", !config_boolean("game.firefight"));
 		break;
+	case _vr_option_firefight_allies:
+	{
+		static long const ally_counts[] = { 0, 2, 4, 6 };
+		long current = config_integer("game.firefight_allies");
+		short idx = 0;
+		char text[16];
+
+		while (idx + 1 < (short)NUMBEROF(ally_counts) && ally_counts[idx] < current)
+			idx++;
+		idx = (short)((idx + change + (short)NUMBEROF(ally_counts)) % (short)NUMBEROF(ally_counts));
+		snprintf(text, sizeof(text), "%ld", ally_counts[idx]);
+		config_write("game.firefight_allies", text);
+		break;
+	}
 	case _vr_option_graphics:
 		config_write("vr.graphics", vr_graphics_presets[(ui_vr_options_graphics() + change +
 			(short)NUMBEROF(vr_graphics_presets)) % (short)NUMBEROF(vr_graphics_presets)]);
@@ -9149,6 +9164,18 @@ static void ui_vr_options_render(
 			label = "Firefight (campaign)";
 			snprintf(value, sizeof(value), "%s", config_boolean("game.firefight") ? "On" : "Off");
 			break;
+		case _vr_option_firefight_allies:
+		{
+			long allies = config_integer("game.firefight_allies");
+
+			label = "Firefight allies";
+			if (allies <= 0)
+				snprintf(value, sizeof(value), "Off");
+			else
+				snprintf(value, sizeof(value), "%ld Marines", allies);
+			unused = !config_boolean("game.firefight");
+			break;
+		}
 		case _vr_option_graphics:
 			label = "Graphics";
 			snprintf(value, sizeof(value), "%s", vr_graphics_names[ui_vr_options_graphics()]);

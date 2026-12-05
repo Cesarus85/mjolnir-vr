@@ -18,6 +18,9 @@ boolean firefight_enabled(void);
 boolean firefight_should_start(void);
 /* whether Firefight is active in the current game (solo or co-op host) */
 boolean firefight_active(void);
+/* whether this actor should use Firefight's relentless advance behavior
+(enemies only, never allied Marines) */
+boolean firefight_actor_charges(long actor_index);
 /* set up wave pools, spawn points and initial prep phase on map load */
 void firefight_initialize_for_new_map(void);
 /* release state when leaving a map */
