@@ -58,9 +58,10 @@ are serialized and the activity refuses to import while the game process runs.
 Limits are 4,096 files, 16 GiB total, less than 2 GiB per map, 256 KiB per JSON
 file and 64 declared campaign missions. Hub/flashback mission kinds are refused.
 
-Start the game after importing. Enable **CAMPAIGN MISSIONS** in Settings >
-Network Setup > Map Sharing > MCC Packages for mission ordering and progression;
-it is off by default. **COLLECTION FOLDERS** can group identified imported
+Start the game after importing. **Campaign Missions** uses the package's mission
+order and advances to the next mission. It is on by default. If you previously
+turned it off, enable it under **Settings > Network Setup > Map Sharing > MCC Packages**.
+**Collection Folders** can group identified imported
 packages without Steam. See [MCC packages](../../docs/mcc_maps.md) for desktop
 discovery, resource rules and compatibility limits.
 
@@ -234,6 +235,15 @@ Bluetooth or USB keyboard types into the names in the same way, with or
 without Android's keyboard (`port/linux/src/sdl_platform.c`, "the system's
 on-screen keyboard").
 
+In a network game, the touch controls' D-pad Up brings up Android's keyboard
+to type a text chat line to all the players: Enter sends the line, and back
+(or a tap on the game above the keyboard) cancels it. The touch controls
+hide while it is up. As for a name, the line is typed as a visible password
+(so that Android's keyboard offers no suggestions), and only ASCII letters,
+numbers and symbols type into it. A controller's D-pad Up opens the chat's own
+on-screen keyboard instead, which the controller drives
+(`port/linux/README.md`, "Text chat").
+
 After a multiplayer game, the carnage report shows buttons in place of its
 prompt at the bottom: the host's CONTINUE goes on to the next game (PICK
 GAME), as A does, and LEAVE leaves the game, as B does (the host's LEAVE
@@ -257,7 +267,7 @@ controller for player 1. With the default buttons of the profile:
 | Crouch, Zoom | left and right stick clicks |
 | Light, Gren. type | white, black |
 | Pause, Back | start, back |
-| Up, Down, Left, Right | D-pad (in a network game, Up opens the text chat's keyboard) |
+| Up, Down, Left, Right | D-pad (in a network game, Up brings up Android's keyboard for a text chat line) |
 
 The names on the buttons follow the profile's "Button layout" (Settings >
 Gamepads): with "Swap triggers", the right trigger's button says "Grenade".
@@ -278,23 +288,25 @@ as the phone turns, never inverted). The setting `input.touch_aim_assist`
 turns the aim assist off. "Look sensitivity" sets how far a swipe turns;
 the mouse settings do not apply.
 
-The touch controls show only in a game. In the menus and during
-cinematics they hide, and the touchscreen operates the menus as described
-above. They also hide when a controller is connected, for example the
-built-in controller of a handheld. A device without a touchscreen (a TV)
-never shows them. The setting `input.touch_controls` changes this (refer
-to "Settings").
+The touch overlay is available during gameplay on a touchscreen. With
+`input.touch_controls = "auto"` (the default), a connected controller
+starts with the overlay hidden. The first tap reveals it, and moving a stick
+or pressing a controller button hides it again. Enabled device gyro and
+vibration work while it is hidden. This also works with built-in controllers,
+such as the AYN Odin 2 Portal. In `"on"` mode, controller input hides only
+the toolbar. The toolbar stays visible while editing the layout.
 
 The buttons at the top of the screen:
 
-- "Hide" removes the controls (and stops the gyroscope aiming and the
-  vibration) until you push "Touch"; the app remembers it.
+- "Hide" removes the touch buttons and turns off swipe aiming until you push
+  "Touch". Gyroscope aiming and device vibration keep working when enabled.
+  The app remembers whether the buttons are hidden.
 - "Options" opens these items:
   - "General": the phone's vibration (on by default; it follows the
     vibration setting of the game's profile), aiming with the gyroscope
     (off by default), a floating move stick (off by default: the stick goes
     where your thumb lands in the lower left of the screen), the opacity of
-    the controls, "Held buttons don't aim" (off by default: a finger
+    the controls (5% to 100%), "Held buttons don't aim" (off by default: a finger
     that swipes from a button only holds it),
     "Hide or add buttons" (hide a button, add a copy of a
     button) and "Edit buttons size".
@@ -343,7 +355,7 @@ These settings are only for Android:
 | Setting | Function |
 | --- | --- |
 | `input.touch_aim_assist` | `true` (the default): the touch controls' swipe aiming gets the aim assist of a controller (the aim slows over a target and follows a moving one). `false`: none, as with a mouse; the bullets' own autoaim stays. |
-| `input.touch_controls` | The touch controls in a game. `"auto"` (the default): shown on a touchscreen while no controller is connected. `"on"`: also shown with a controller. `"off"`: never shown. A device without a touchscreen never shows them. The carnage report's CONTINUE and LEAVE buttons follow the same rule (otherwise it shows its A and B prompt), and so does a cinematic's SKIP button (otherwise any tap skips it). The menus take taps in any case. |
+| `input.touch_controls` | `"auto"` (the default): show the overlay when using touch and hide it when using a controller. `"on"`: keep gameplay touch buttons visible with a controller, unless hidden with **Hide**. `"off"`: disable the gameplay overlay and its device gyro and vibration. The menus take taps in all modes. With `"auto"` and a controller connected, or with `"off"`, cinematics and the carnage report use their controller prompts. |
 | `display.screen_width` | The number of columns of the 480-line picture. `0` (the default): the shape of the display (1068 on a 20:9 phone). `640`: the 4:3 shape of the Xbox. |
 | `display.shader_cache` | `true` (the default): the linked shader programs are kept in `shader_cache` in the data folder (their binaries, the driver that made them and their sources), and each map's list of the programs it drew with; as a map loads, the programs on its list are made ready, so that its first frames do not wait for the driver to compile them. A driver update compiles them again from the kept sources. `false`: each program is compiled the first time it is drawn. The folder may be deleted at any time. |
 | `display.shader_worker` | `true` (the default): the shader programs are made on a thread of their own, whose GL context shares the game's (loaded from the shader cache, or compiled), and drawn with once there (`debug.shader_warm_up`: `"worker"`, `"load"` on the game's thread as a map loads, or `"off"`); a draw whose program is not made yet is left out for the frames it takes, and the frame does not wait. As a map loads, its own programs and then every map's (`shader_cache/all.txt`) are asked for. `false`: each is made on the game's thread when first drawn with. |
