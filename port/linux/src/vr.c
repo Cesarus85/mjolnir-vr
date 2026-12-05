@@ -3225,6 +3225,9 @@ static struct
 	int pulling[HALO_XR_HAND_COUNT];
 	float pull_x[HALO_XR_HAND_COUNT], pull_y[HALO_XR_HAND_COUNT];
 	float click_x, click_y;
+	/* (right thumbstick up/down scrolls menu lists as a mouse wheel) */
+	unsigned long long wheel_next_us;
+	int wheel_dir;
 } menu_pointer;
 
 static void menu_pointer_update(void)
@@ -3351,6 +3354,36 @@ int halo_vr_menu_pointer_at(int *x, int *y)
 	*x = (int)menu_pointer.x;
 	*y = (int)menu_pointer.y;
 	return 1;
+}
+
+/* Right thumbstick up/down scrolls menu lists as a mouse wheel (positive up,
+negative down), repeating while held past the dead zone. */
+int halo_vr_menu_wheel(void)
+{
+	const struct halo_xr_hand *hand = &vr.frame.hands[HALO_XR_HAND_RIGHT];
+	float stick_y = hand->active ? hand->thumbstick[1] : 0.0f;
+	int dir = stick_y > 0.55f ? 1 : stick_y < -0.55f ? -1 : 0;
+	unsigned long long now;
+
+	if (!dir)
+	{
+		menu_pointer.wheel_dir = 0;
+		menu_pointer.wheel_next_us = 0;
+		return 0;
+	}
+	now = now_us();
+	if (dir != menu_pointer.wheel_dir)
+	{
+		menu_pointer.wheel_dir = dir;
+		menu_pointer.wheel_next_us = now + 260000ULL;
+		return dir;
+	}
+	if (now >= menu_pointer.wheel_next_us)
+	{
+		menu_pointer.wheel_next_us = now + 130000ULL;
+		return dir;
+	}
+	return 0;
 }
 
 /* ---------- players' names
@@ -3862,6 +3895,7 @@ int halo_vr_menu_pointer(int *x, int *y, int *click_x, int *click_y, int *moved,
 	return 0;
 }
 int halo_vr_menu_pointer_at(int *x, int *y) { (void)x; (void)y; return 0; }
+int halo_vr_menu_wheel(void) { return 0; }
 int halo_vr_names_apart(void) { return 0; }
 void halo_vr_name_slot(int slot, short bounds[4]) { (void)slot; (void)bounds; }
 int halo_vr_add_name(const float point[3]) { (void)point; return -1; }

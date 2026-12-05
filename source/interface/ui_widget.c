@@ -10519,9 +10519,13 @@ static void widget_instance_process_one_event_recursive(
 		"c:\\halo\\SOURCE\\interface\\ui_widget.c",
 		3067,
 		widget && definition && event && return_widget_deleted);
-	if (event->type == _event_type_button &&
+	/* port: left thumbstick navigation clears pointer-focus too, so lists scroll
+	past their visible rows on controllers without a d-pad (Quest Touch) */
+	if ((event->type == _event_type_button &&
 		event->data.button.index >= _widget_event_dpad_up &&
-		event->data.button.index <= _widget_event_dpad_right)
+		event->data.button.index <= _widget_event_dpad_right) ||
+		(event->type == _event_type_left_stick &&
+		(event->data.stick.x != 0 || event->data.stick.y != 0)))
 	{
 		ui_mouse_focused_last = FALSE;
 		/* port: (ui_mouse_hovered_last) */
