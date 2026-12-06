@@ -7973,6 +7973,7 @@ enum
 	_vr_option_button_last = _vr_option_button_first + HALO_VR_ACTION_COUNT - 1,
 	_vr_option_buttons_reset,
 	_vr_option_graphics,
+	_vr_option_model_detail,
 	_vr_option_foveation,
 	_vr_option_refresh_rate,
 	_vr_option_refresh_auto,
@@ -8029,8 +8030,8 @@ static short const vr_option_pages[NUMBER_OF_VR_OPTION_PAGES][VR_OPTIONS_PER_PAG
 		_vr_option_button_first + HALO_VR_ACTION_CROUCH, _vr_option_button_first + HALO_VR_ACTION_ZOOM,
 		_vr_option_button_first + HALO_VR_ACTION_MELEE, _vr_option_button_first + HALO_VR_ACTION_TALK,
 		_vr_option_buttons_reset, _vr_option_controls, NONE, NONE },
-	{ _vr_option_graphics, _vr_option_foveation, _vr_option_refresh_rate, _vr_option_refresh_auto,
-		_vr_option_resolution, _vr_option_quit, NONE, NONE, NONE, NONE, NONE, NONE },
+	{ _vr_option_graphics, _vr_option_model_detail, _vr_option_foveation, _vr_option_refresh_rate,
+		_vr_option_refresh_auto, _vr_option_resolution, _vr_option_quit, NONE, NONE, NONE, NONE, NONE },
 };
 
 /* the page a row is on, and its place there */
@@ -8291,6 +8292,23 @@ static short ui_vr_options_graphics(
 	return 1;
 }
 
+static char const *const vr_model_detail_values[] = { "stock", "native", "highest" };
+static char const *const vr_model_detail_names[] = { "Stock", "Native", "Highest" };
+
+static short ui_vr_options_model_detail(
+	void)
+{
+	char const *detail = config_string("display.model_detail");
+	short index;
+
+	for (index = 0; index < (short)NUMBEROF(vr_model_detail_values); index++)
+	{
+		if (detail && strcmp(detail, vr_model_detail_values[index]) == 0)
+			return index;
+	}
+	return 0;
+}
+
 /* the refresh rates the headset offers, in order, and which of them
 vr.refresh_rate chooses (the highest at or below it; 0 asks for the
 highest); 0 rates where it lets none be chosen (SteamVR: SteamOS's) */
@@ -8466,6 +8484,10 @@ static void ui_vr_options_change(
 	case _vr_option_graphics:
 		config_write("vr.graphics", vr_graphics_presets[(ui_vr_options_graphics() + change +
 			(short)NUMBEROF(vr_graphics_presets)) % (short)NUMBEROF(vr_graphics_presets)]);
+		break;
+	case _vr_option_model_detail:
+		config_write("display.model_detail", vr_model_detail_values[(ui_vr_options_model_detail() + change +
+			(short)NUMBEROF(vr_model_detail_values)) % (short)NUMBEROF(vr_model_detail_values)]);
 		break;
 	case _vr_option_foveation:
 		config_write("vr.foveation", vr_foveation_levels[(ui_vr_options_foveation() + change +
@@ -9212,6 +9234,10 @@ static void ui_vr_options_render(
 		case _vr_option_graphics:
 			label = "Graphics";
 			snprintf(value, sizeof(value), "%s", vr_graphics_names[ui_vr_options_graphics()]);
+			break;
+		case _vr_option_model_detail:
+			label = "Model detail";
+			snprintf(value, sizeof(value), "%s", vr_model_detail_names[ui_vr_options_model_detail()]);
 			break;
 		case _vr_option_foveation:
 			/* (dim where the GPU has none: the Steam Frame's) */
