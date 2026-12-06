@@ -162,8 +162,12 @@ enum
 	FIREFIGHT_SPAWN_INTERVAL_TICKS = 15,
 	FIREFIGHT_SWARM_SPAWN_INTERVAL_TICKS = 11,
 	FIREFIGHT_CLEAN_ZONE_MAX_BREACH_TICKS = 3 * TICKS_PER_SECOND,
-	FIREFIGHT_ZONE_ABANDON_GRACE_TICKS = 15, /* 0.5 s debounce before RETURN TO ZONE triggers */
+	FIREFIGHT_ZONE_ABANDON_GRACE_TICKS = 15, /* 0.5 s debounce before RETURN TO FORTRESS triggers */
 	FIREFIGHT_ZONE_ABANDON_LIMIT_TICKS = 10 * TICKS_PER_SECOND,
+	FIREFIGHT_ZONE_WIN_COUNT = 5,          /* Defend Zone: secure 5 hills to win */
+	FIREFIGHT_ZONE_MAX_LOSSES = 3,         /* Defend Zone: 3 hills overrun = defeat */
+	FIREFIGHT_FORTRESS_WIN_WAVES = 10,     /* Fortress: survive 10 waves to win */
+	FIREFIGHT_ZONE_SQUAD_PAUSE_TICKS = 3 * TICKS_PER_SECOND + 15, /* 3.5 s breather between KotH reinforcement bursts */
 	FIREFIGHT_BEAM_TELEGRAPH_TICKS = 24, /* 0.80 s beam charge before enemy materializes */
 	FIREFIGHT_BEAM_DURATION_TICKS = 52,  /* ~1.73 s total slipspace beam effect */
 	FIREFIGHT_AGGRO_INTERVAL_TICKS = 45,
@@ -340,6 +344,20 @@ static struct
 	boolean zone_abandoned;
 	long zone_abandon_ticks;
 	long last_abandon_second;
+	boolean zone_defenders_in;
+	boolean zone_contested;
+	boolean zone_overrun_active;
+	short zones_secured;
+	short zones_lost;
+	real zone_capture;           /* Defend Zone: 0..100% friendly capture progress */
+	real zone_enemy_progress;    /* Defend Zone: 0..100% hostile takeover progress */
+	short last_capture_milestone;
+	long next_overrun_alert_tick;
+	real fortress_integrity;     /* Fortress: 100..0% stronghold integrity */
+	short last_integrity_warn;
+	boolean match_victory;
+	long victory_bonus;
+	char end_reason[64];
 	real_point3d zone_center;
 	real zone_spire_top_z;
 	long zone_surface_index;
@@ -3247,6 +3265,7 @@ static void firefight_update_navpoints(
 	void)
 {
 	boolean show = firefight.phase == _firefight_phase_wave &&
+		firefight.mode != _firefight_mode_zone &&
 		firefight.remaining_to_spawn == 0 &&
 		firefight_pending_unmaterialized() == 0 &&
 		firefight.enemy_count > 0 &&
@@ -4162,6 +4181,13 @@ static void firefight_start_wave(
 	firefight.zone_abandoned = FALSE;
 	firefight.zone_abandon_ticks = 0;
 	firefight.last_abandon_second = 99;
+	firefight.zone_defenders_in = FALSE;
+	firefight.zone_contested = FALSE;
+	firefight.zone_overrun_active = FALSE;
+	firefight.zone_capture = 0.0f;
+	firefight.zone_enemy_progress = 0.0f;
+	firefight.last_capture_milestone = 0;
+	firefight.next_overrun_alert_tick = 0;
 	total = (short)(6 + firefight.wave * 3 + (players - 1) * 3 + ally_bonus);
 	if (kind == _firefight_wave_swarm)
 		total = (short)((total * 5) / 4);
@@ -4177,7 +4203,31 @@ static void firefight_start_wave(
 	firefight.next_aggro_tick = game_time_get() + FIREFIGHT_AGGRO_INTERVAL_TICKS;
 	firefight.next_stuck_tick = game_time_get() + FIREFIGHT_STUCK_CHECK_TICKS;
 
-	if (kind == _firefight_wave_boss)
+	if (firefight.mode == _firefight_mode_zone)
+	{
+		char const *tag = kind == _firefight_wave_boss ? " [BOSS]" :
+			kind == _firefight_wave_swarm ? " [SWARM]" :
+			kind == _firefight_wave_strike ? " [STRIKE]" : "";
+
+		snprintf(message, sizeof(message),
+			"ZONE %d/%d ACTIVE%s - Hold the ring to 100%%! (Lives: %d)",
+			(int)MIN(firefight.zones_secured + 1, FIREFIGHT_ZONE_WIN_COUNT),
+			(int)FIREFIGHT_ZONE_WIN_COUNT,
+			tag, (int)firefight.lives);
+	}
+	else if (firefight.mode == _firefight_mode_fortress)
+	{
+		char const *tag = kind == _firefight_wave_boss ? " [BOSS]" :
+			kind == _firefight_wave_swarm ? " [SWARM]" :
+			kind == _firefight_wave_strike ? " [STRIKE]" : "";
+
+		snprintf(message, sizeof(message),
+			"FORTRESS WAVE %d/%d%s - %d hostiles incoming! (Base: %d%% | Lives: %d)",
+			(int)firefight.wave,
+			(int)FIREFIGHT_FORTRESS_WIN_WAVES,
+			tag, (int)total, (int)(firefight.fortress_integrity + 0.5f), (int)firefight.lives);
+	}
+	else if (kind == _firefight_wave_boss)
 	{
 		snprintf(message, sizeof(message), "BOSS WAVE %d - %d heavy hostiles incoming! (Lives: %d)",
 			(int)firefight.wave, (int)total, (int)firefight.lives);
@@ -4870,10 +4920,60 @@ static void firefight_update_zone_breach(
 	}
 }
 
-/* transitions cleanly into the Game Over summary phase, saves per-map records,
-and keeps players upright in VR before returning to Lobby / Main Menu */
-static void firefight_enter_game_over(
-	char const *prefix)
+/* clears all active wave enemies (including untracked Flood swarms) and in-flight beams
+without disturbing players or allied squad members */
+static void firefight_clear_wave_enemies(
+	void)
+{
+	short index;
+
+	firefight_clear_navpoints();
+	for (index = 0; index < firefight.enemy_count; index++)
+	{
+		long unit_index = firefight.enemies[index].unit_index;
+
+		if (unit_index != NONE &&
+			object_try_and_get_and_verify_type(unit_index, _object_mask_unit) != NULL)
+		{
+			object_delete(unit_index);
+		}
+	}
+	if (firefight.encounter_index != NONE)
+	{
+		struct data_iterator actor_iter;
+		struct actor_datum *actor;
+
+		data_iterator_new(&actor_iter, actor_data);
+		while ((actor = (struct actor_datum *)data_iterator_next(&actor_iter)) != NULL)
+		{
+			long unit_index;
+
+			if (!actor->meta.swarm || actor->meta.encounter_index != firefight.encounter_index)
+				continue;
+			unit_index = actor->meta.swarm_unit_index;
+			while (unit_index != NONE)
+			{
+				struct object_datum *unit = object_try_and_get_and_verify_type(unit_index, _object_mask_unit);
+				long next_unit;
+
+				if (!unit)
+					break;
+				next_unit = ((struct unit_datum *)unit)->unit.swarm_next_unit_index;
+				object_delete(unit_index);
+				unit_index = next_unit;
+			}
+		}
+	}
+	firefight.enemy_count = 0;
+	firefight.beam_count = 0;
+	firefight.remaining_to_spawn = 0;
+}
+
+/* transitions cleanly into the Victory or Defeat summary phase, saves per-map records &
+Top-5 leaderboard, and keeps players upright in VR before returning to Lobby / Main Menu */
+static void firefight_enter_match_end(
+	boolean victory,
+	char const *reason)
 {
 	char message[160];
 	real_point3d living[1];
@@ -4886,6 +4986,11 @@ static void firefight_enter_game_over(
 	firefight.zone_abandoned = FALSE;
 	firefight.zone_abandon_ticks = 0;
 	firefight.last_abandon_second = 99;
+	firefight.zone_defenders_in = FALSE;
+	firefight.zone_contested = FALSE;
+	firefight.zone_overrun_active = FALSE;
+	firefight.match_victory = victory;
+	snprintf(firefight.end_reason, sizeof(firefight.end_reason), "%s", reason ? reason : "");
 	ai_erase(NONE, NONE, NONE, FALSE);
 	firefight.enemy_count = 0;
 	firefight.beam_count = 0;
@@ -4893,7 +4998,7 @@ static void firefight_enter_game_over(
 	firefight.ally_count = 0;
 	firefight.supply_health_pack_count = 0;
 	firefight.remaining_to_spawn = 0;
-	firefight_update_and_save_records(FALSE);
+	firefight_update_and_save_records(victory);
 	firefight_record_leaderboard_run();
 
 	/* revive wiped players so they stand upright in VR while viewing the summary card */
@@ -4902,13 +5007,15 @@ static void firefight_enter_game_over(
 	firefight.phase = _firefight_phase_game_over;
 	firefight.phase_end_tick = game_time_get() + FIREFIGHT_GAME_OVER_TICKS;
 	firefight.game_over_exited = FALSE;
-	firefight_play_cue(_firefight_cue_breach);
+	firefight_play_cue(victory ? _firefight_cue_wave_clear : _firefight_cue_breach);
 
 	if (firefight.last_run_rank > 0)
 	{
 		snprintf(message, sizeof(message),
-			"%sFIREFIGHT OVER! Rank #%d on %s | Wave %d | Kills: %ld | Score: %ld",
-			prefix ? prefix : "",
+			"%s%s%s! Rank #%d on %s | Wave %d | Kills: %ld | Score: %ld",
+			reason && reason[0] ? reason : "",
+			reason && reason[0] ? " - " : "",
+			victory ? "FIREFIGHT VICTORY" : "FIREFIGHT OVER",
 			(int)firefight.last_run_rank,
 			firefight.map_key[0] ? firefight.map_key : "map",
 			(int)firefight.wave,
@@ -4918,8 +5025,10 @@ static void firefight_enter_game_over(
 	else
 	{
 		snprintf(message, sizeof(message),
-			"%sFIREFIGHT OVER! Wave %d | Kills: %ld | Score: %ld%s",
-			prefix ? prefix : "",
+			"%s%s%s! Wave %d | Kills: %ld | Score: %ld%s",
+			reason && reason[0] ? reason : "",
+			reason && reason[0] ? " - " : "",
+			victory ? "FIREFIGHT VICTORY" : "FIREFIGHT OVER",
 			(int)firefight.wave,
 			firefight.kills,
 			firefight.score,
@@ -4928,12 +5037,99 @@ static void firefight_enter_game_over(
 	firefight_announce(message);
 }
 
-/* enforces keeping at least one living defender (player or allied Marine/Sentinel/Elite)
-inside the perimeter during active waves in Fortress and Defend Zone; after a 10-second
-warning, costs 1 life and recalls players (or ends the match when out of lives).
-Returns TRUE if Game Over was entered. */
+/* concludes a Defend Zone hill (secured at 100% or overrun by hostiles) and either triggers
+Victory/Defeat or relocates to the next hill */
+static void firefight_complete_defend_zone(
+	boolean secured,
+	long now)
+{
+	char message[160];
+
+	firefight_clear_wave_enemies();
+	firefight.zone_breached = FALSE;
+	firefight.zone_breach_count = 0;
+	firefight.zone_abandoned = FALSE;
+	firefight.zone_abandon_ticks = 0;
+	firefight.last_abandon_second = 99;
+	firefight.zone_contested = FALSE;
+	firefight.zone_overrun_active = FALSE;
+	firefight.zone_capture = secured ? 100.0f : 0.0f;
+	firefight.zone_enemy_progress = 0.0f;
+
+	if (secured)
+	{
+		boolean clean_hold = firefight.wave_breach_ticks < FIREFIGHT_CLEAN_ZONE_MAX_BREACH_TICKS;
+		long zone_bonus = clean_hold ? (long)firefight.wave * 250L : 0L;
+
+		firefight.zones_secured++;
+		firefight.score += (long)firefight.wave * 500L + zone_bonus;
+		firefight.total_zone_bonus += zone_bonus;
+		if (firefight.lives < FIREFIGHT_MAX_LIVES)
+			firefight.lives++;
+
+		if (firefight.zones_secured >= FIREFIGHT_ZONE_WIN_COUNT)
+		{
+			firefight.victory_bonus = 2000L + (long)firefight.lives * 500L +
+				(long)MAX(0, FIREFIGHT_ZONE_MAX_LOSSES - firefight.zones_lost) * 500L;
+			firefight.score += firefight.victory_bonus;
+			firefight_enter_match_end(TRUE, "ALL 5 ZONES SECURED");
+			return;
+		}
+
+		firefight_update_and_save_records(TRUE);
+		firefight_pick_defend_zone(TRUE);
+		firefight_drop_wave_supplies(clean_hold);
+		players_respawn_at_checkpoint();
+		firefight_ensure_players_armed();
+		firefight_reinforce_allies(TRUE);
+		firefight_play_cue(_firefight_cue_wave_clear);
+		if (zone_bonus > 0)
+		{
+			snprintf(message, sizeof(message),
+				"ZONE %d/%d SECURED! CLEAN HOLD +%ld! Next zone active in 14s (+1 Life: %d)",
+				(int)firefight.zones_secured, (int)FIREFIGHT_ZONE_WIN_COUNT,
+				zone_bonus, (int)firefight.lives);
+		}
+		else
+		{
+			snprintf(message, sizeof(message),
+				"ZONE %d/%d SECURED! Move to the new blue ring - Next in 14s (+1 Life: %d)",
+				(int)firefight.zones_secured, (int)FIREFIGHT_ZONE_WIN_COUNT,
+				(int)firefight.lives);
+		}
+		firefight_announce(message);
+		firefight.phase = _firefight_phase_intermission;
+		firefight.phase_end_tick = now + 14 * TICKS_PER_SECOND;
+		firefight.last_countdown_second = 99;
+		return;
+	}
+
+	firefight.zones_lost++;
+	if (firefight.zones_lost >= FIREFIGHT_ZONE_MAX_LOSSES)
+	{
+		firefight_enter_match_end(FALSE, "3 ZONES OVERRUN");
+		return;
+	}
+
+	firefight_pick_defend_zone(TRUE);
+	firefight_resupply_players(FALSE);
+	players_respawn_at_checkpoint();
+	firefight_ensure_players_armed();
+	firefight_reinforce_allies(TRUE);
+	firefight_play_cue(_firefight_cue_breach);
+	snprintf(message, sizeof(message),
+		"ZONE OVERRUN! (%d/%d lost) Regroup at the next blue ring in 12s!",
+		(int)firefight.zones_lost, (int)FIREFIGHT_ZONE_MAX_LOSSES);
+	firefight_announce(message);
+	firefight.phase = _firefight_phase_intermission;
+	firefight.phase_end_tick = now + 12 * TICKS_PER_SECOND;
+	firefight.last_countdown_second = 99;
+}
+
+/* updates Defend Zone capture/overrun objectives and Fortress integrity/presence during active
+waves. Returns TRUE if the current wave or match ended on this tick. */
 static boolean firefight_update_zone_presence(
-	void)
+	long now)
 {
 	real_point3d players[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 	short player_count;
@@ -4947,6 +5143,9 @@ static boolean firefight_update_zone_presence(
 		firefight.zone_abandoned = FALSE;
 		firefight.zone_abandon_ticks = 0;
 		firefight.last_abandon_second = 99;
+		firefight.zone_defenders_in = FALSE;
+		firefight.zone_contested = FALSE;
+		firefight.zone_overrun_active = FALSE;
 		return FALSE;
 	}
 
@@ -4957,6 +5156,9 @@ static boolean firefight_update_zone_presence(
 		firefight.zone_abandoned = FALSE;
 		firefight.zone_abandon_ticks = 0;
 		firefight.last_abandon_second = 99;
+		firefight.zone_defenders_in = FALSE;
+		firefight.zone_contested = FALSE;
+		firefight.zone_overrun_active = FALSE;
 		return FALSE;
 	}
 
@@ -4984,6 +5186,110 @@ static boolean firefight_update_zone_presence(
 				any_inside = TRUE;
 				break;
 			}
+		}
+	}
+
+	firefight.zone_defenders_in = any_inside;
+	firefight.zone_contested = any_inside && firefight.zone_breach_count > 0;
+	firefight.zone_overrun_active = !any_inside && firefight.zone_breach_count > 0;
+
+	/* ---- DEFEND ZONE: KotH capture (0..100%) vs hostile takeover (0..100%) ---- */
+	if (firefight.mode == _firefight_mode_zone)
+	{
+		if (any_inside && firefight.zone_breach_count == 0)
+		{
+			/* uncontested hold: charge smoothly toward 100% (~50 s clean hold) */
+			firefight.zone_abandoned = FALSE;
+			firefight.zone_enemy_progress -= 100.0f / (8.0f * (real)TICKS_PER_SECOND);
+			if (firefight.zone_enemy_progress < 0.0f)
+				firefight.zone_enemy_progress = 0.0f;
+			firefight.zone_capture += 100.0f / (50.0f * (real)TICKS_PER_SECOND);
+
+			if (firefight.zone_capture >= 50.0f && firefight.last_capture_milestone < 50)
+			{
+				firefight.last_capture_milestone = 50;
+				firefight_play_cue(_firefight_cue_tick);
+				firefight_announce("Zone 50% secured!");
+			}
+			else if (firefight.zone_capture >= 75.0f && firefight.last_capture_milestone < 75)
+			{
+				firefight.last_capture_milestone = 75;
+				firefight_play_cue(_firefight_cue_tick);
+				firefight_announce("Zone 75% secured - hold the line!");
+			}
+
+			if (firefight.zone_capture >= 100.0f)
+			{
+				firefight.zone_capture = 100.0f;
+				firefight_complete_defend_zone(TRUE, now);
+				return TRUE;
+			}
+		}
+		else if (firefight.zone_contested)
+		{
+			/* defenders and enemies both in ring: progress frozen until hostiles are cleared */
+			firefight.zone_abandoned = FALSE;
+			firefight.zone_enemy_progress -= 100.0f / (12.0f * (real)TICKS_PER_SECOND);
+			if (firefight.zone_enemy_progress < 0.0f)
+				firefight.zone_enemy_progress = 0.0f;
+		}
+		else if (firefight.zone_overrun_active)
+		{
+			/* unopposed enemies inside the ring actively capture it (~11-16 s takeover) */
+			real mult = 1.0f + MIN((real)(firefight.zone_breach_count - 1) * 0.15f, 0.50f);
+
+			firefight.zone_abandoned = TRUE;
+			firefight.zone_enemy_progress += (100.0f / (16.0f * (real)TICKS_PER_SECOND)) * mult;
+			firefight.zone_capture -= 100.0f / (35.0f * (real)TICKS_PER_SECOND);
+			if (firefight.zone_capture < 0.0f)
+				firefight.zone_capture = 0.0f;
+			if (now >= firefight.next_overrun_alert_tick)
+			{
+				firefight_play_cue(_firefight_cue_breach);
+				firefight_announce("HOSTILES CAPTURING ZONE! Get back inside the ring!");
+				firefight.next_overrun_alert_tick = now + 5 * TICKS_PER_SECOND;
+			}
+			if (firefight.zone_enemy_progress >= 100.0f)
+			{
+				firefight.zone_enemy_progress = 100.0f;
+				firefight_complete_defend_zone(FALSE, now);
+				return TRUE;
+			}
+		}
+		else
+		{
+			/* empty ring: gentle decay & golden ring reminder to step inside */
+			firefight.zone_abandoned = TRUE;
+			firefight.zone_capture -= 100.0f / (160.0f * (real)TICKS_PER_SECOND);
+			if (firefight.zone_capture < 0.0f)
+				firefight.zone_capture = 0.0f;
+		}
+		return FALSE;
+	}
+
+	/* ---- FORTRESS: stronghold integrity (100..0%) + 10 s abandon timer ---- */
+	if (firefight.zone_breach_count > 0)
+	{
+		real drain_per_sec = MIN(8.0f, 1.8f + (real)(firefight.zone_breach_count - 1) * 1.4f);
+
+		firefight.fortress_integrity -= drain_per_sec / (real)TICKS_PER_SECOND;
+		if (firefight.fortress_integrity <= 50.0f && firefight.last_integrity_warn > 50)
+		{
+			firefight.last_integrity_warn = 50;
+			firefight_play_cue(_firefight_cue_breach);
+			firefight_announce("WARNING: FORTRESS INTEGRITY AT 50%!");
+		}
+		else if (firefight.fortress_integrity <= 25.0f && firefight.last_integrity_warn > 25)
+		{
+			firefight.last_integrity_warn = 25;
+			firefight_play_cue(_firefight_cue_breach);
+			firefight_announce("CRITICAL: FORTRESS INTEGRITY AT 25%!");
+		}
+		if (firefight.fortress_integrity <= 0.0f)
+		{
+			firefight.fortress_integrity = 0.0f;
+			firefight_enter_match_end(FALSE, "FORTRESS DESTROYED");
+			return TRUE;
 		}
 	}
 
@@ -5017,17 +5323,17 @@ static boolean firefight_update_zone_presence(
 			firefight_teleport_players_to(&firefight.zone_center, NULL);
 			firefight_add_fx_beam(&firefight.zone_center, _firefight_fx_ally, 1400UL, 10.0f);
 			firefight_play_cue(_firefight_cue_breach);
-			platform_log("Firefight: zone abandoned timeout -> -1 life (lives=%d), returning players to perimeter",
+			platform_log("Firefight: fortress abandoned timeout -> -1 life (lives=%d), returning players to perimeter",
 				(int)firefight.lives);
 			snprintf(message, sizeof(message),
-				"ZONE LOST! -1 Life - Returning to perimeter (Lives: %d)",
+				"FORTRESS ABANDONED! -1 Life - Returning to base (Lives: %d)",
 				(int)firefight.lives);
 			firefight_announce(message);
 			return FALSE;
 		}
 
-		platform_log("Firefight: zone abandoned with 0 lives remaining -> Game Over");
-		firefight_enter_game_over("ZONE LOST! ");
+		platform_log("Firefight: fortress abandoned with 0 lives remaining -> Game Over");
+		firefight_enter_match_end(FALSE, "FORTRESS ABANDONED");
 		return TRUE;
 	}
 
@@ -5047,7 +5353,7 @@ static boolean firefight_update_zone_presence(
 			{
 				firefight_play_cue(_firefight_cue_breach);
 				snprintf(message, sizeof(message),
-					"ZONE ABANDONED! Return to the ring in %lds!", secs);
+					"FORTRESS UNGUARDED! Return to base in %lds!", secs);
 				firefight_announce(message);
 			}
 			else
@@ -5056,7 +5362,7 @@ static boolean firefight_update_zone_presence(
 				if (secs <= 5)
 				{
 					snprintf(message, sizeof(message),
-						"RETURN TO ZONE! %lds...", secs);
+						"RETURN TO FORTRESS! %lds...", secs);
 					firefight_announce(message);
 				}
 			}
@@ -5134,20 +5440,20 @@ static void firefight_zone_palette(
 	real *out_rise_speed,
 	real *out_pulse)
 {
-	if (firefight.zone_abandoned)
+	if (firefight.zone_overrun_active)
 	{
-		/* urgent warning gold when all players leave the perimeter */
-		*out_pulse = 0.62f + 0.38f * (real)sin(t_sec * 12.5f);
+		/* blazing crimson strobe when hostiles are actively taking an unguarded hill */
+		*out_pulse = 0.58f + 0.42f * (real)sin(t_sec * 14.5f);
 		base_rgb->red = 1.0f;
-		base_rgb->green = 0.72f;
-		base_rgb->blue = 0.08f;
+		base_rgb->green = 0.08f;
+		base_rgb->blue = 0.06f;
 		bright_rgb->red = 1.0f;
-		bright_rgb->green = 0.96f;
-		bright_rgb->blue = 0.56f;
-		*out_orbit_speed = 2.35f;
-		*out_rise_speed = 1.05f;
+		bright_rgb->green = 0.48f;
+		bright_rgb->blue = 0.24f;
+		*out_orbit_speed = 2.65f;
+		*out_rise_speed = 1.25f;
 	}
-	else if (firefight.zone_breached)
+	else if (firefight.zone_breached || firefight.zone_contested)
 	{
 		/* aggressive pulsing crimson-orange when hostiles enter the zone */
 		*out_pulse = 0.65f + 0.35f * (real)sin(t_sec * 10.5f);
@@ -5160,18 +5466,34 @@ static void firefight_zone_palette(
 		*out_orbit_speed = 1.85f;
 		*out_rise_speed = 0.85f;
 	}
+	else if (firefight.zone_abandoned)
+	{
+		/* urgent warning gold when no defenders are in the perimeter */
+		*out_pulse = 0.62f + 0.38f * (real)sin(t_sec * 12.0f);
+		base_rgb->red = 1.0f;
+		base_rgb->green = 0.72f;
+		base_rgb->blue = 0.08f;
+		bright_rgb->red = 1.0f;
+		bright_rgb->green = 0.96f;
+		bright_rgb->blue = 0.56f;
+		*out_orbit_speed = 2.20f;
+		*out_rise_speed = 1.00f;
+	}
 	else
 	{
-		/* serene Bungie hologram cyan when the perimeter is held */
-		*out_pulse = 0.82f + 0.18f * (real)sin(t_sec * 3.1f);
-		base_rgb->red = 0.10f;
-		base_rgb->green = firefight.mode == _firefight_mode_zone ? 0.74f : 0.86f;
-		base_rgb->blue = 1.0f;
-		bright_rgb->red = 0.62f;
-		bright_rgb->green = 0.96f;
-		bright_rgb->blue = 1.0f;
-		*out_orbit_speed = 0.95f;
-		*out_rise_speed = 0.45f;
+		/* serene Bungie hologram cyan (warming toward emerald-cyan as a hill nears 100%) */
+		real cap_t = firefight.mode == _firefight_mode_zone ?
+			PIN(firefight.zone_capture * 0.01f, 0.0f, 1.0f) : 0.0f;
+
+		*out_pulse = 0.82f + 0.18f * (real)sin(t_sec * (3.1f + cap_t * 3.5f));
+		base_rgb->red = 0.10f + 0.06f * cap_t;
+		base_rgb->green = (firefight.mode == _firefight_mode_zone ? 0.74f : 0.86f) + 0.22f * cap_t;
+		base_rgb->blue = 1.0f - 0.18f * cap_t;
+		bright_rgb->red = 0.62f + 0.24f * cap_t;
+		bright_rgb->green = 0.96f + 0.04f * cap_t;
+		bright_rgb->blue = 1.0f - 0.12f * cap_t;
+		*out_orbit_speed = 0.95f + 0.65f * cap_t;
+		*out_rise_speed = 0.45f + 0.35f * cap_t;
 	}
 }
 
@@ -5429,6 +5751,81 @@ void firefight_render_zone_visual(
 			}
 		}
 
+		/* 2b) live 3D objective gauge ring on the perimeter wall (batched opaque lines):
+		in Defend Zone rises 0..100% with capture progress (or crimson enemy takeover);
+		in Fortress displays remaining stronghold integrity 100..0% */
+		if (firefight.phase == _firefight_phase_wave)
+		{
+			real gauge = -1.0f;
+			real_argb_color gcol;
+
+			gcol.alpha = 1.0f;
+			if (firefight.mode == _firefight_mode_zone)
+			{
+				if (firefight.zone_overrun_active && firefight.zone_enemy_progress > 1.0f)
+				{
+					gauge = PIN(firefight.zone_enemy_progress * 0.01f, 0.02f, 1.0f);
+					gcol.red = 1.0f;
+					gcol.green = 0.16f * pulse;
+					gcol.blue = 0.10f;
+				}
+				else if (firefight.zone_capture > 1.0f)
+				{
+					gauge = PIN(firefight.zone_capture * 0.01f, 0.02f, 1.0f);
+					if (firefight.zone_capture >= 80.0f)
+					{
+						gcol.red = 0.75f + 0.25f * pulse;
+						gcol.green = 1.0f;
+						gcol.blue = 0.55f;
+					}
+					else
+					{
+						gcol.red = 0.30f;
+						gcol.green = 1.0f;
+						gcol.blue = 0.72f;
+					}
+				}
+			}
+			else if (firefight.mode == _firefight_mode_fortress)
+			{
+				gauge = PIN(firefight.fortress_integrity * 0.01f, 0.02f, 1.0f);
+				if (firefight.fortress_integrity <= 30.0f)
+				{
+					gcol.red = 1.0f;
+					gcol.green = 0.18f * pulse;
+					gcol.blue = 0.10f;
+				}
+				else if (firefight.fortress_integrity <= 60.0f)
+				{
+					gcol.red = 1.0f;
+					gcol.green = 0.76f;
+					gcol.blue = 0.18f;
+				}
+				else
+				{
+					gcol.red = 0.42f;
+					gcol.green = 0.98f;
+					gcol.blue = 1.0f;
+				}
+			}
+
+			if (gauge > 0.0f)
+			{
+				real z_gauge = 0.08f + gauge * 0.76f;
+
+				for (index = 0; index < FIREFIGHT_ZONE_RING_SEGMENTS; index++)
+				{
+					short next = (short)((index + 1) % FIREFIGHT_ZONE_RING_SEGMENTS);
+					real_point3d p0 = firefight.zone_ring[index];
+					real_point3d p1 = firefight.zone_ring[next];
+
+					p0.z += z_gauge;
+					p1.z += z_gauge;
+					rasterizer_debug_line_shaded(&p0, &p1, &gcol, &gcol);
+				}
+			}
+		}
+
 		/* 3) eight orbiting Bungie KotH upward double-chevrons gliding smoothly around
 		and ascending along the terrain-hugging perimeter */
 		for (chev_k = 0; chev_k < 8; chev_k++)
@@ -5668,6 +6065,19 @@ static void firefight_draw_hud_row(
 	rasterizer_draw_unicode_string(&bounds, NULL, NULL, 0, wide);
 }
 
+static void firefight_format_bar(
+	real percent,
+	char *out,
+	short slots)
+{
+	short filled = (short)((PIN(percent, 0.0f, 100.0f) * (real)slots + 50.0f) / 100.0f);
+	short i;
+
+	for (i = 0; i < slots; i++)
+		out[i] = i < filled ? '=' : '-';
+	out[slots] = '\0';
+}
+
 void firefight_draw_hud(
 	short local_player_index)
 {
@@ -5696,8 +6106,10 @@ void firefight_draw_hud(
 
 	if (firefight.phase == _firefight_phase_game_over)
 	{
+		boolean has_reason = firefight.end_reason[0] != '\0';
 		short board_rows = firefight.map_top_count > 0 ? (short)(firefight.map_top_count + 1) : 0;
-		short rows = (short)(5 + (firefight.total_zone_bonus > 0 ? 1 : 0) +
+		short rows = (short)(5 + (has_reason ? 1 : 0) +
+			(firefight.total_zone_bonus > 0 ? 1 : 0) +
 			(firefight.last_run_rank > 0 ? 1 : 0) + board_rows);
 		short width = (short)(28 * line_height);
 		real unscaled_h = (real)(rows * line_height + (line_height * 2) / 3);
@@ -5711,14 +6123,15 @@ void firefight_draw_hud(
 		long ticks_left = firefight.phase_end_tick - now;
 		long secs_left = ticks_left > 0 ? (ticks_left + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND : 0;
 		boolean to_lobby = global_network_game_server_get() != NULL;
+		unsigned long accent_col = firefight.match_victory ? 0xEE48FF98 : 0xEE38C8FF;
 		rectangle2d box;
 		rectangle2d accent;
 		char line[128];
 
 		if ((real)width * scale > (real)window_width * 0.78f)
 			scale = ((real)window_width * 0.78f) / (real)width;
-		if (unscaled_h * scale > (real)window_height * 0.80f)
-			scale = ((real)window_height * 0.80f) / unscaled_h;
+		if (unscaled_h * scale > (real)window_height * 0.82f)
+			scale = ((real)window_height * 0.82f) / unscaled_h;
 		box_w = (short)((real)width * scale);
 		box_h = (short)(unscaled_h * scale);
 		left = (short)(window.x0 + (window_width - box_w) / 2);
@@ -5728,27 +6141,61 @@ void firefight_draw_hud(
 		box.y0 = top;
 		box.x1 = (short)(left + box_w);
 		box.y1 = (short)(top + box_h);
-		draw_quad(&box, 0xDC081422);
+		draw_quad(&box, firefight.match_victory ? 0xDC082218 : 0xDC081422);
 
 		accent = box;
 		accent.y1 = (short)(box.y0 + 3);
-		draw_quad(&accent, 0xEE38C8FF);
+		draw_quad(&accent, accent_col);
 		accent = box;
 		accent.y0 = (short)(box.y1 - 3);
-		draw_quad(&accent, 0xEE38C8FF);
+		draw_quad(&accent, accent_col);
 
 		rasterizer_text_set_scale(scale, (real)left, (real)top);
-		firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
-			"FIREFIGHT OVER", 1.0f, 0.42f, 0.30f);
+		if (firefight.match_victory)
+		{
+			firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
+				"FIREFIGHT VICTORY!", 1.0f, 0.92f, 0.30f);
+		}
+		else
+		{
+			firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
+				"FIREFIGHT OVER", 1.0f, 0.42f, 0.30f);
+		}
 
 		snprintf(line, sizeof(line), "%s  -  %s", firefight_mode_label(),
 			firefight.map_key[0] ? firefight.map_key : "campaign");
 		firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
 			line, 0.50f, 0.88f, 1.0f);
 
-		snprintf(line, sizeof(line), "Wave %d  |  Kills: %ld  |  Score: %ld%s",
-			(int)firefight.wave, firefight.kills, firefight.score,
-			(firefight.new_wave_record || firefight.new_score_record) ? "  [NEW BEST!]" : "");
+		if (has_reason)
+		{
+			if (firefight.match_victory && firefight.victory_bonus > 0)
+			{
+				snprintf(line, sizeof(line), "%s  |  Victory Bonus: +%ld",
+					firefight.end_reason, firefight.victory_bonus);
+				firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
+					line, 0.48f, 1.0f, 0.68f);
+			}
+			else
+			{
+				firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
+					firefight.end_reason, 1.0f, 0.72f, 0.36f);
+			}
+		}
+
+		if (firefight.mode == _firefight_mode_zone)
+		{
+			snprintf(line, sizeof(line), "Zones: %d/%d  |  Kills: %ld  |  Score: %ld%s",
+				(int)firefight.zones_secured, (int)FIREFIGHT_ZONE_WIN_COUNT,
+				firefight.kills, firefight.score,
+				(firefight.new_wave_record || firefight.new_score_record) ? "  [NEW BEST!]" : "");
+		}
+		else
+		{
+			snprintf(line, sizeof(line), "Wave %d  |  Kills: %ld  |  Score: %ld%s",
+				(int)firefight.wave, firefight.kills, firefight.score,
+				(firefight.new_wave_record || firefight.new_score_record) ? "  [NEW BEST!]" : "");
+		}
 		firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
 			line, (firefight.new_wave_record || firefight.new_score_record) ? 1.0f : 0.95f,
 			(firefight.new_wave_record || firefight.new_score_record) ? 0.88f : 0.95f,
@@ -5831,7 +6278,7 @@ void firefight_draw_hud(
 
 	/* active play: compact top-center status strip */
 	{
-		short width = (short)(28 * line_height);
+		short width = (short)(30 * line_height);
 		real unscaled_h = (real)(line_height + (line_height * 2) / 3);
 		real scale = 0.50f;
 		short box_w;
@@ -5841,8 +6288,8 @@ void firefight_draw_hud(
 		rectangle2d box;
 		char line[128];
 
-		if ((real)width * scale > (real)window_width * 0.62f)
-			scale = ((real)window_width * 0.62f) / (real)width;
+		if ((real)width * scale > (real)window_width * 0.66f)
+			scale = ((real)window_width * 0.66f) / (real)width;
 		if (unscaled_h * scale > (real)window_height * 0.08f)
 			scale = ((real)window_height * 0.08f) / unscaled_h;
 		box_w = (short)((real)width * scale);
@@ -5855,7 +6302,17 @@ void firefight_draw_hud(
 			long secs = firefight.phase_end_tick > now ?
 				(firefight.phase_end_tick - now + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND : 0;
 
-			if (firefight.map_best_wave > 0)
+			if (firefight.mode == _firefight_mode_zone)
+			{
+				snprintf(line, sizeof(line), "PREP: %lds  |  GOAL: %d ZONES  |  LIVES: %d",
+					secs, (int)FIREFIGHT_ZONE_WIN_COUNT, (int)firefight.lives);
+			}
+			else if (firefight.mode == _firefight_mode_fortress)
+			{
+				snprintf(line, sizeof(line), "PICK BASE: %lds  |  GOAL: %d WAVES  |  LIVES: %d",
+					secs, (int)FIREFIGHT_FORTRESS_WIN_WAVES, (int)firefight.lives);
+			}
+			else if (firefight.map_best_wave > 0)
 			{
 				snprintf(line, sizeof(line), "PREP: %lds  |  LIVES: %d  |  BEST: W%d (%ld)",
 					secs, (int)firefight.lives, (int)firefight.map_best_wave, firefight.map_best_score);
@@ -5871,8 +6328,43 @@ void firefight_draw_hud(
 			long secs = firefight.phase_end_tick > now ?
 				(firefight.phase_end_tick - now + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND : 0;
 
-			snprintf(line, sizeof(line), "WAVE %d CLEAR  |  NEXT: %lds  |  LIVES: %d  |  SCORE: %ld",
-				(int)firefight.wave, secs, (int)firefight.lives, firefight.score);
+			if (firefight.mode == _firefight_mode_zone)
+			{
+				snprintf(line, sizeof(line), "ZONES: %d/%d (LOST %d/%d)  |  NEXT: %lds  |  LIVES: %d",
+					(int)firefight.zones_secured, (int)FIREFIGHT_ZONE_WIN_COUNT,
+					(int)firefight.zones_lost, (int)FIREFIGHT_ZONE_MAX_LOSSES,
+					secs, (int)firefight.lives);
+			}
+			else if (firefight.mode == _firefight_mode_fortress)
+			{
+				snprintf(line, sizeof(line), "WAVE %d/%d CLEAR  |  BASE: %d%%  |  NEXT: %lds  |  LIVES: %d",
+					(int)firefight.wave, (int)FIREFIGHT_FORTRESS_WIN_WAVES,
+					(int)(firefight.fortress_integrity + 0.5f), secs, (int)firefight.lives);
+			}
+			else
+			{
+				snprintf(line, sizeof(line), "WAVE %d CLEAR  |  NEXT: %lds  |  LIVES: %d  |  SCORE: %ld",
+					(int)firefight.wave, secs, (int)firefight.lives, firefight.score);
+			}
+		}
+		else if (firefight.mode == _firefight_mode_zone)
+		{
+			snprintf(line, sizeof(line), "ZONES: %d/%d  |  LOST: %d/%d  |  LIVES: %d  |  SCORE: %ld",
+				(int)firefight.zones_secured, (int)FIREFIGHT_ZONE_WIN_COUNT,
+				(int)firefight.zones_lost, (int)FIREFIGHT_ZONE_MAX_LOSSES,
+				(int)firefight.lives, firefight.score);
+		}
+		else if (firefight.mode == _firefight_mode_fortress)
+		{
+			short left_count = (short)(firefight.remaining_to_spawn +
+				firefight_pending_unmaterialized() + firefight.enemy_count);
+			char const *tag = firefight.wave_kind == _firefight_wave_boss ? " [BOSS]" :
+				firefight.wave_kind == _firefight_wave_swarm ? " [SWARM]" :
+				firefight.wave_kind == _firefight_wave_strike ? " [STRIKE]" : "";
+
+			snprintf(line, sizeof(line), "WAVE %d/%d%s  |  BASE: %d%%  |  LEFT: %d  |  LIVES: %d",
+				(int)firefight.wave, (int)FIREFIGHT_FORTRESS_WIN_WAVES, tag,
+				(int)(firefight.fortress_integrity + 0.5f), (int)left_count, (int)firefight.lives);
 		}
 		else
 		{
@@ -5899,44 +6391,102 @@ void firefight_draw_hud(
 		{
 			short alert_top = (short)(box.y1 + 3);
 
-			if (firefight.zone_abandoned)
+			if (firefight.phase == _firefight_phase_wave && firefight.mode == _firefight_mode_zone)
 			{
-				long ticks_left = FIREFIGHT_ZONE_ABANDON_LIMIT_TICKS - firefight.zone_abandon_ticks;
-				long secs = ticks_left > 0 ?
-					(ticks_left + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND : 1;
+				char bar[16];
 				rectangle2d alert_box;
 
 				alert_box.x0 = left;
 				alert_box.y0 = alert_top;
 				alert_box.x1 = (short)(left + box_w);
 				alert_box.y1 = (short)(alert_top + box_h);
-				draw_quad(&alert_box, 0xCC5C3404);
-				snprintf(line, sizeof(line), "RETURN TO ZONE!  %lds  (%s)",
-					secs,
-					firefight.lives <= 1 ? "LAST LIFE!" : "-1 LIFE");
-				rasterizer_text_set_scale(scale, (real)left, (real)alert_top);
-				firefight_draw_hud_row(font_index, left, alert_top, width, line_height, 0, 2,
-					line, 1.0f, 0.90f, 0.28f);
+
+				if (firefight.zone_overrun_active)
+				{
+					firefight_format_bar(firefight.zone_enemy_progress, bar, 12);
+					draw_quad(&alert_box, 0xCC6E0C08);
+					snprintf(line, sizeof(line), "ENEMIES TAKING ZONE! [%s] %d%%",
+						bar, (int)(firefight.zone_enemy_progress + 0.5f));
+					rasterizer_text_set_scale(scale, (real)left, (real)alert_top);
+					firefight_draw_hud_row(font_index, left, alert_top, width, line_height, 0, 2,
+						line, 1.0f, 0.42f, 0.28f);
+				}
+				else if (firefight.zone_contested)
+				{
+					firefight_format_bar(firefight.zone_capture, bar, 12);
+					draw_quad(&alert_box, 0xBC581808);
+					snprintf(line, sizeof(line), "CONTESTED (%d %s)  [%s] %d%%",
+						(int)firefight.zone_breach_count,
+						firefight.zone_breach_count == 1 ? "HOSTILE" : "HOSTILES",
+						bar, (int)(firefight.zone_capture + 0.5f));
+					rasterizer_text_set_scale(scale, (real)left, (real)alert_top);
+					firefight_draw_hud_row(font_index, left, alert_top, width, line_height, 0, 2,
+						line, 1.0f, 0.72f, 0.28f);
+				}
+				else if (firefight.zone_abandoned)
+				{
+					firefight_format_bar(firefight.zone_capture, bar, 12);
+					draw_quad(&alert_box, 0xBC583804);
+					snprintf(line, sizeof(line), "ENTER ZONE TO CAPTURE!  [%s] %d%%",
+						bar, (int)(firefight.zone_capture + 0.5f));
+					rasterizer_text_set_scale(scale, (real)left, (real)alert_top);
+					firefight_draw_hud_row(font_index, left, alert_top, width, line_height, 0, 2,
+						line, 1.0f, 0.90f, 0.28f);
+				}
+				else
+				{
+					firefight_format_bar(firefight.zone_capture, bar, 12);
+					draw_quad(&alert_box, 0x9C0A2E26);
+					snprintf(line, sizeof(line), "SECURING ZONE  [%s] %d%%",
+						bar, (int)(firefight.zone_capture + 0.5f));
+					rasterizer_text_set_scale(scale, (real)left, (real)alert_top);
+					firefight_draw_hud_row(font_index, left, alert_top, width, line_height, 0, 2,
+						line, 0.48f, 1.0f, 0.78f);
+				}
 				rasterizer_text_set_scale(1.0f, 0.0f, 0.0f);
-				alert_top = (short)(alert_box.y1 + 3);
 			}
-
-			if (firefight.zone_breached)
+			else
 			{
-				rectangle2d alert_box;
+				if (firefight.zone_abandoned)
+				{
+					long ticks_left = FIREFIGHT_ZONE_ABANDON_LIMIT_TICKS - firefight.zone_abandon_ticks;
+					long secs = ticks_left > 0 ?
+						(ticks_left + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND : 1;
+					rectangle2d alert_box;
 
-				alert_box.x0 = left;
-				alert_box.y0 = alert_top;
-				alert_box.x1 = (short)(left + box_w);
-				alert_box.y1 = (short)(alert_top + box_h);
-				draw_quad(&alert_box, 0xB8581408);
-				snprintf(line, sizeof(line), "PERIMETER BREACHED (%d %s IN ZONE!)",
-					(int)firefight.zone_breach_count,
-					firefight.zone_breach_count == 1 ? "HOSTILE" : "HOSTILES");
-				rasterizer_text_set_scale(scale, (real)left, (real)alert_top);
-				firefight_draw_hud_row(font_index, left, alert_top, width, line_height, 0, 2,
-					line, 1.0f, 0.76f, 0.32f);
-				rasterizer_text_set_scale(1.0f, 0.0f, 0.0f);
+					alert_box.x0 = left;
+					alert_box.y0 = alert_top;
+					alert_box.x1 = (short)(left + box_w);
+					alert_box.y1 = (short)(alert_top + box_h);
+					draw_quad(&alert_box, 0xCC5C3404);
+					snprintf(line, sizeof(line), "RETURN TO FORTRESS!  %lds  (%s)",
+						secs,
+						firefight.lives <= 1 ? "LAST LIFE!" : "-1 LIFE");
+					rasterizer_text_set_scale(scale, (real)left, (real)alert_top);
+					firefight_draw_hud_row(font_index, left, alert_top, width, line_height, 0, 2,
+						line, 1.0f, 0.90f, 0.28f);
+					rasterizer_text_set_scale(1.0f, 0.0f, 0.0f);
+					alert_top = (short)(alert_box.y1 + 3);
+				}
+
+				if (firefight.zone_breached)
+				{
+					rectangle2d alert_box;
+
+					alert_box.x0 = left;
+					alert_box.y0 = alert_top;
+					alert_box.x1 = (short)(left + box_w);
+					alert_box.y1 = (short)(alert_top + box_h);
+					draw_quad(&alert_box, 0xB8581408);
+					snprintf(line, sizeof(line), "FORTRESS BREACHED! BASE %d%% (%d %s)",
+						(int)(firefight.fortress_integrity + 0.5f),
+						(int)firefight.zone_breach_count,
+						firefight.zone_breach_count == 1 ? "HOSTILE" : "HOSTILES");
+					rasterizer_text_set_scale(scale, (real)left, (real)alert_top);
+					firefight_draw_hud_row(font_index, left, alert_top, width, line_height, 0, 2,
+						line, 1.0f, 0.76f, 0.32f);
+					rasterizer_text_set_scale(1.0f, 0.0f, 0.0f);
+				}
 			}
 		}
 	}
@@ -6009,6 +6559,8 @@ void firefight_initialize_for_new_map(
 	firefight.mode = firefight_configured_mode();
 	firefight.phase = _firefight_phase_prep;
 	firefight.wave = 1;
+	firefight.fortress_integrity = 100.0f;
+	firefight.last_integrity_warn = 100;
 	firefight.peak_players = firefight_total_players();
 	firefight.lives = (short)PIN(5 + (firefight.peak_players - 1) * 2, 5, FIREFIGHT_MAX_LIVES);
 	prep_ticks = firefight.mode == _firefight_mode_zone ? FIREFIGHT_ZONE_PREP_TICKS :
@@ -6052,19 +6604,19 @@ void firefight_initialize_for_new_map(
 		if (firefight.mode == _firefight_mode_fortress)
 		{
 			snprintf(message, sizeof(message),
-				"FIREFIGHT FORTRESS: Pick your defense spot! Locking in 15s (Lives: %d)",
-				(int)firefight.lives);
+				"FIREFIGHT FORTRESS: Pick your base! Hold %d waves to win (Locking in 15s | Lives: %d)",
+				(int)FIREFIGHT_FORTRESS_WIN_WAVES, (int)firefight.lives);
 		}
 		else if (firefight.mode == _firefight_mode_zone)
 		{
 			snprintf(message, sizeof(message),
-				"DEFEND ZONE: Move to the blue ring! Wave 1 in 18s (Lives: %d)",
-				(int)firefight.lives);
+				"DEFEND ZONE: Secure %d zones to win! Move to the blue ring (Starts in 18s | Lives: %d)",
+				(int)FIREFIGHT_ZONE_WIN_COUNT, (int)firefight.lives);
 		}
 		else
 		{
 			snprintf(message, sizeof(message),
-				"FIREFIGHT SURVIVAL: Stay alive! Wave 1 in 12s (Lives: %d)",
+				"FIREFIGHT SURVIVAL (ENDLESS): Stay alive! Wave 1 in 12s (Lives: %d)",
 				(int)firefight.lives);
 		}
 		firefight_announce(message);
@@ -6161,7 +6713,7 @@ void firefight_update(
 	firefight_update_spawn_beams(now);
 	firefight_update_fx_beams();
 	firefight_update_zone_breach(now);
-	if (firefight_update_zone_presence())
+	if (firefight_update_zone_presence(now))
 		return;
 	firefight_update_navpoints();
 
@@ -6216,6 +6768,8 @@ void firefight_update(
 				if (firefight.phase == _firefight_phase_prep &&
 					firefight.mode == _firefight_mode_fortress && !firefight.zone_locked)
 					snprintf(message, sizeof(message), "Locking fortress in %ld...", seconds_left);
+				else if (firefight.mode == _firefight_mode_zone)
+					snprintf(message, sizeof(message), "Zone %d in %ld...", (int)next_wave, seconds_left);
 				else
 					snprintf(message, sizeof(message), "Wave %d in %ld...", (int)next_wave, seconds_left);
 				firefight_announce(message);
@@ -6254,6 +6808,22 @@ void firefight_update(
 			firefight.next_stuck_tick = now + FIREFIGHT_STUCK_CHECK_TICKS;
 		}
 
+		if (firefight.mode == _firefight_mode_zone)
+		{
+			/* in Defend Zone, reinforcements keep pressuring the hill in bursts until the
+			team secures 100% or enemies overrun it */
+			if (firefight.remaining_to_spawn == 0 && pending == 0 && firefight.enemy_count <= 2)
+			{
+				short players = MIN(firefight_total_players(), (short)FIREFIGHT_MAX_COOP_PLAYERS);
+				short ally_bonus = (short)(firefight.ally_count / 2);
+				short refill = (short)PIN(5 + firefight.wave * 2 + (players - 1) * 2 + ally_bonus, 6, 16);
+
+				firefight.remaining_to_spawn = refill;
+				firefight.next_spawn_tick = now + FIREFIGHT_ZONE_SQUAD_PAUSE_TICKS;
+			}
+			return;
+		}
+
 		remaining_total = (short)(firefight.remaining_to_spawn +
 			firefight_pending_unmaterialized() + firefight.enemy_count);
 		if (remaining_total == 0)
@@ -6263,7 +6833,6 @@ void firefight_update(
 			boolean clean_hold = firefight.zone_locked &&
 				firefight.wave_breach_ticks < FIREFIGHT_CLEAN_ZONE_MAX_BREACH_TICKS;
 			long zone_bonus = clean_hold ? (long)firefight.wave * 250L : 0L;
-			boolean relocated = FALSE;
 
 			firefight_clear_navpoints();
 			firefight.zone_breached = FALSE;
@@ -6273,41 +6842,44 @@ void firefight_update(
 			firefight.last_abandon_second = 99;
 			firefight.score += (long)firefight.wave * 500L + zone_bonus;
 			firefight.total_zone_bonus += zone_bonus;
-			firefight_update_and_save_records(TRUE);
 			if (firefight.lives < FIREFIGHT_MAX_LIVES)
 				firefight.lives++;
 
-			/* pick the new Defend Zone first on relocation waves so supplies and
-			fresh UNSC Marine drop beams immediately light up the new stronghold */
-			if (firefight.mode == _firefight_mode_zone &&
-				(firefight.wave % FIREFIGHT_ZONE_RELOCATE_WAVES) == 0 &&
-				firefight_pick_defend_zone(TRUE))
+			/* Fortress victory after holding all 10 waves */
+			if (firefight.mode == _firefight_mode_fortress &&
+				firefight.wave >= FIREFIGHT_FORTRESS_WIN_WAVES)
 			{
-				relocated = TRUE;
-				intermission_ticks = FIREFIGHT_ZONE_RELOCATE_TICKS;
+				firefight.victory_bonus = 2500L + (long)firefight.lives * 500L +
+					(long)(firefight.fortress_integrity * 20.0f);
+				firefight.score += firefight.victory_bonus;
+				firefight_enter_match_end(TRUE, "FORTRESS HELD - 10 WAVES");
+				return;
 			}
 
+			if (firefight.mode == _firefight_mode_fortress)
+			{
+				firefight.fortress_integrity = MIN(100.0f, firefight.fortress_integrity + 15.0f);
+				if (firefight.fortress_integrity > 50.0f)
+					firefight.last_integrity_warn = 100;
+				else if (firefight.fortress_integrity > 25.0f)
+					firefight.last_integrity_warn = 50;
+			}
+
+			firefight_update_and_save_records(TRUE);
 			firefight_drop_wave_supplies(clean_hold);
-			/* bring back any dead co-op teammates and reinforce fallen Marines between waves */
+			/* bring back any dead co-op teammates and reinforce fallen allies between waves */
 			players_respawn_at_checkpoint();
 			firefight_ensure_players_armed();
 			firefight_reinforce_allies(TRUE);
 
 			firefight_play_cue(_firefight_cue_wave_clear);
-			if (relocated)
+			if (firefight.mode == _firefight_mode_fortress)
 			{
-				if (zone_bonus > 0)
-				{
-					snprintf(message, sizeof(message),
-						"WAVE %d CLEAR! ZONE HELD +%ld! NEW DEFEND ZONE - Wave %d in 16s",
-						(int)firefight.wave, zone_bonus, (int)(firefight.wave + 1));
-				}
-				else
-				{
-					snprintf(message, sizeof(message),
-						"WAVE %d CLEAR! NEW DEFEND ZONE marked! Relocate - Wave %d in 16s",
-						(int)firefight.wave, (int)(firefight.wave + 1));
-				}
+				snprintf(message, sizeof(message),
+					"FORTRESS WAVE %d/%d CLEAR! Base repaired to %d%%%s - Next in 10s",
+					(int)firefight.wave, (int)FIREFIGHT_FORTRESS_WIN_WAVES,
+					(int)(firefight.fortress_integrity + 0.5f),
+					zone_bonus > 0 ? " (CLEAN HOLD!)" : "");
 			}
 			else if (zone_bonus > 0)
 			{
@@ -6421,6 +6993,8 @@ static void firefight_push_back_spawn_campers(
 	firefight.next_stuck_tick = now + (6 * TICKS_PER_SECOND);
 	firefight.zone_breached = FALSE;
 	firefight.zone_breach_count = 0;
+	firefight.zone_enemy_progress = 0.0f;
+	firefight.zone_overrun_active = FALSE;
 	if (pushed > 0)
 	{
 		platform_log("Firefight: Second Wind pushed %d nearby enemies back into wave queue (3.5s breather)",
@@ -6575,8 +7149,8 @@ boolean firefight_handle_team_wipe(
 		return TRUE;
 	}
 
-	/* out of lives: enter Game Over summary phase, save highscores, then return
+	/* out of lives: enter Defeat summary phase, save highscores, then return
 	cleanly to Multiplayer Lobby (co-op host) or Main Menu (solo) */
-	firefight_enter_game_over(NULL);
+	firefight_enter_match_end(FALSE, "OUT OF LIVES");
 	return TRUE;
 }

@@ -1754,9 +1754,9 @@ def _server_settings() -> list:
         # (FIREFIGHT and FIREFIGHT ALLIES: campaign/co-op wave defense)
         "Play the normal campaign mission.",
         "Allied AI fighting alongside players in Firefight\\n(Marines, Sentinels or Elites), reinforced each wave.",
-        "Survival: roam freely against escalating waves.\\nAllies actively follow players; enemies spawn outside.",
-        "Fortress: pick any spot in 15s to lock as your marked\\nfortress. Allies hold it with you; drops land there.",
-        "Defend Zone: hold an auto-marked map zone with your\\nallies. Relocates to a new zone every 3 waves.",
+        "Survival: endless free-roam waves across the arena.\\nAllies follow players; chase Best Wave and Top-5 score.",
+        "Fortress: pick your base in 15s (100% integrity).\\nHold 10 waves to win; enemies in the ring damage base.",
+        "Defend Zone: charge relocating hills 0-100% to secure.\\nSecure 5 zones to win; 3 overrun by hostiles loses.",
     ])
     lines = _screen(base, spec, rows, ["server settings update"],
                     ['<on event="created" run="server settings init"/>'], extra, screen_children=[

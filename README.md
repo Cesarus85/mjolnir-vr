@@ -54,6 +54,12 @@ update to the new name by themselves, and the old links lead here.
   you go.
 - **Co-op campaign** with friends, online or on your local network, with
   settings for friendly fire and extra enemies per player.
+- **Campaign Firefight** ([guide & rules](docs/firefight.md)): wave
+  defense on 7 campaign arenas, solo or online co-op (up to 8 players,
+  cross-play with unmodified OpenCE clients), with three modes
+  (**Defend Zone**, **Fortress**, **Survival**), allied AI squads,
+  animated King-of-the-Hill holographic zones, supply drops and per-map
+  Top-5 leaderboards.
 - **LAN multiplayer** (system link) with everyone on your network.
 - **Online multiplayer**, no server of your own needed: host a game and
   share its join code, find public games in the server browser, or protect

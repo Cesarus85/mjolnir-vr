@@ -249,9 +249,9 @@
 		<string text="Listed for everyone through the brokers, and on\nthe master servers with your publisher key."/>
 		<string text="Play the normal campaign mission."/>
 		<string text="Allied AI fighting alongside players in Firefight\n(Marines, Sentinels or Elites), reinforced each wave."/>
-		<string text="Survival: roam freely against escalating waves.\nAllies actively follow players; enemies spawn outside."/>
-		<string text="Fortress: pick any spot in 15s to lock as your marked\nfortress. Allies hold it with you; drops land there."/>
-		<string text="Defend Zone: hold an auto-marked map zone with your\nallies. Relocates to a new zone every 3 waves."/>
+		<string text="Survival: endless free-roam waves across the arena.\nAllies follow players; chase Best Wave and Top-5 score."/>
+		<string text="Fortress: pick your base in 15s (100% integrity).\nHold 10 waves to win; enemies in the ring damage base."/>
+		<string text="Defend Zone: charge relocating hills 0-100% to secure.\nSecure 5 zones to win; 3 overrun by hostiles loses."/>
 	</strings>
 	<widget name="main_menu/multiplayer_type_select/server_settings/coop_options/coop_options_screen" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">
 		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/header_coop_options"/>
