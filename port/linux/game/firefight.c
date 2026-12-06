@@ -210,6 +210,7 @@ struct firefight_enemy
 	long actor_index;
 	long unit_index;
 	short tier;
+	boolean is_swarm;
 	boolean nav_marked;
 	byte stuck_checks;
 	real_point3d last_position;
@@ -328,7 +329,7 @@ static struct
 	long supply_health_packs[FIREFIGHT_MAX_SUPPLY_PACKS];
 	short supply_health_pack_count;
 
-	/* allied UNSC Marines (game.firefight_allies) */
+	/* allied UNSC Marines (or Forerunner Sentinels on Marine-less Forerunner maps) */
 	struct firefight_ally allies[FIREFIGHT_MAX_ALLIES];
 	short ally_count;
 	short last_desired_allies;
@@ -336,6 +337,7 @@ static struct
 	short ally_squad_index;
 	long ally_variants[FIREFIGHT_MAX_ALLY_VARIANTS];
 	short ally_variant_count;
+	boolean ally_is_sentinel;
 
 	/* map-discovered enemy encounter (for team/follow/magic-sight) */
 	long encounter_index;
@@ -344,6 +346,7 @@ static struct
 
 	/* map-discovered actor_variant pools by difficulty tier */
 	struct firefight_variant_pool tiers[FIREFIGHT_TIERS];
+	boolean tier0_swarm_only;
 
 	/* map-discovered spawn points */
 	struct firefight_spawn_point spawn_points[FIREFIGHT_MAX_SPAWN_POINTS];
@@ -972,7 +975,7 @@ static void firefight_add_ally_variant(
 
 static boolean firefight_variant_is_ally(
 	long variant_index,
-	boolean allow_crew)
+	short allow_mode)
 {
 	struct actor_variant_definition *variant;
 	struct actor_definition *actor;
@@ -982,31 +985,72 @@ static boolean firefight_variant_is_ally(
 		return FALSE;
 	variant = actor_variant_definition_get(variant_index);
 	if (!variant || variant->actor_reference.index == NONE ||
-		variant->unit_reference.index == NONE ||
-		variant->ranged_combat.reference.index == NONE)
+		variant->unit_reference.index == NONE)
+	{
 		return FALSE;
+	}
 	actor = actor_definition_get(variant->actor_reference.index);
 	if (!actor || !VALID_INDEX(actor->type, NUMBER_OF_ACTOR_TYPES))
 		return FALSE;
 	swarm = TEST_FLAG(actor->flags, _actor_definition_swarm_actor_bit);
 	if (swarm != actor_type_get_swarm(actor->type))
 		return FALSE;
+	/* Sentinels carry an integrated Sentinel Beam on their unit tag so
+	ranged_combat.reference can legitimately be NONE */
+	if (allow_mode == 2)
+		return actor->type == _actor_sentinel;
+	if (variant->ranged_combat.reference.index == NONE)
+		return FALSE;
 	if (actor->type == _actor_marine)
 		return TRUE;
-	return allow_crew && actor->type == _actor_crew;
+	return allow_mode == 1 && actor->type == _actor_crew;
+}
+
+static boolean firefight_variant_is_sentinel(
+	long variant_index)
+{
+	struct actor_variant_definition *variant;
+	struct actor_definition *actor;
+
+	if (variant_index == NONE)
+		return FALSE;
+	variant = actor_variant_definition_get(variant_index);
+	if (!variant || variant->actor_reference.index == NONE)
+		return FALSE;
+	actor = actor_definition_get(variant->actor_reference.index);
+	return actor != NULL && actor->type == _actor_sentinel;
+}
+
+static boolean firefight_variant_is_swarm(
+	long variant_index)
+{
+	struct actor_variant_definition *variant;
+	struct actor_definition *actor;
+
+	if (variant_index == NONE)
+		return FALSE;
+	variant = actor_variant_definition_get(variant_index);
+	if (!variant || variant->actor_reference.index == NONE)
+		return FALSE;
+	actor = actor_definition_get(variant->actor_reference.index);
+	return actor != NULL && TEST_FLAG(actor->flags, _actor_definition_swarm_actor_bit);
 }
 
 static void firefight_discover_variants(
 	struct scenario *scenario)
 {
 	long index;
+	short tier;
+	short non_sentinel_enemies = 0;
+
+	firefight.ally_is_sentinel = FALSE;
+	firefight.tier0_swarm_only = FALSE;
 
 	for (index = 0; index < scenario->ai_actor_palette.count; index++)
 	{
 		struct tag_reference *ref = TAG_BLOCK_GET_ELEMENT(
 			&scenario->ai_actor_palette, index, struct tag_reference);
 		long variant_index;
-		short tier;
 
 		if (!ref || ref->index == NONE)
 			continue;
@@ -1025,19 +1069,19 @@ static void firefight_discover_variants(
 					firefight_add_variant(major_tier, variant->major_upgrade_reference.index);
 			}
 		}
-		else if (firefight_variant_is_ally(variant_index, FALSE))
+		else if (firefight_variant_is_ally(variant_index, 0))
 		{
 			struct actor_variant_definition *variant = actor_variant_definition_get(variant_index);
 
 			firefight_add_ally_variant(variant_index);
 			if (variant && variant->major_upgrade_reference.index != NONE &&
-				firefight_variant_is_ally(variant->major_upgrade_reference.index, FALSE))
+				firefight_variant_is_ally(variant->major_upgrade_reference.index, 0))
 			{
 				firefight_add_ally_variant(variant->major_upgrade_reference.index);
 			}
 		}
 	}
-	/* fall back to crew only if the map has no armed Marine variants */
+	/* fall back to armed crew if the map has no armed Marine variants */
 	if (firefight.ally_variant_count == 0)
 	{
 		for (index = 0; index < scenario->ai_actor_palette.count; index++)
@@ -1045,9 +1089,73 @@ static void firefight_discover_variants(
 			struct tag_reference *ref = TAG_BLOCK_GET_ELEMENT(
 				&scenario->ai_actor_palette, index, struct tag_reference);
 
-			if (ref && ref->index != NONE && firefight_variant_is_ally(ref->index, TRUE))
+			if (ref && ref->index != NONE && firefight_variant_is_ally(ref->index, 1))
 				firefight_add_ally_variant(ref->index);
 		}
+	}
+	/* count non-Sentinel enemy variants before deciding on Sentinel ally fallback */
+	for (tier = 0; tier < FIREFIGHT_TIERS; tier++)
+	{
+		short i;
+
+		for (i = 0; i < firefight.tiers[tier].count; i++)
+		{
+			if (!firefight_variant_is_sentinel(firefight.tiers[tier].variants[i]))
+				non_sentinel_enemies++;
+		}
+	}
+	/* on Marine-less Forerunner maps (e.g. The Library) where Flood/Covenant are
+	present, recruit the map's Forerunner Sentinels as allied wingmen just as in
+	campaign, and keep Sentinels out of the enemy pool when allies are enabled */
+	if (firefight.ally_variant_count == 0 && non_sentinel_enemies > 0)
+	{
+		for (index = 0; index < scenario->ai_actor_palette.count; index++)
+		{
+			struct tag_reference *ref = TAG_BLOCK_GET_ELEMENT(
+				&scenario->ai_actor_palette, index, struct tag_reference);
+
+			if (ref && ref->index != NONE && firefight_variant_is_ally(ref->index, 2))
+				firefight_add_ally_variant(ref->index);
+		}
+		if (firefight.ally_variant_count > 0)
+		{
+			firefight.ally_is_sentinel = TRUE;
+			if (config_integer("game.firefight_allies") > 0)
+			{
+				for (tier = 0; tier < FIREFIGHT_TIERS; tier++)
+				{
+					struct firefight_variant_pool *pool = &firefight.tiers[tier];
+					short i = 0;
+
+					while (i < pool->count)
+					{
+						if (firefight_variant_is_sentinel(pool->variants[i]))
+						{
+							pool->variants[i] = pool->variants[--pool->count];
+							continue;
+						}
+						i++;
+					}
+				}
+			}
+		}
+	}
+	/* detect Flood maps whose Tier 0 only contains swarm Infection Forms so Wave 1
+	mixes in Combat/Carrier forms instead of sending only tiny crawlers */
+	if (firefight.tiers[0].count > 0)
+	{
+		short i;
+		boolean all_swarm = TRUE;
+
+		for (i = 0; i < firefight.tiers[0].count; i++)
+		{
+			if (!firefight_variant_is_swarm(firefight.tiers[0].variants[i]))
+			{
+				all_swarm = FALSE;
+				break;
+			}
+		}
+		firefight.tier0_swarm_only = all_swarm;
 	}
 }
 
@@ -1082,6 +1190,8 @@ static void firefight_discover_encounters_and_spawns(
 	short fallback_squad = 0;
 	short fallback_team = NONE;
 	long fallback_ally_encounter = NONE;
+	long sentinel_ally_bsp = NONE;
+	long sentinel_ally_any = NONE;
 	long spare_ally_bsp = NONE;
 	long spare_ally_any = NONE;
 	long braindead_ally_encounter = NONE;
@@ -1100,6 +1210,7 @@ static void firefight_discover_encounters_and_spawns(
 		long sq_index, fp_index;
 		boolean in_active_bsp;
 		boolean braindead;
+		boolean is_3d;
 		boolean is_human_team;
 		boolean is_enemy;
 		long datum = NONE;
@@ -1111,6 +1222,7 @@ static void firefight_discover_encounters_and_spawns(
 			enc_def->runtime_structure_bsp_reference_index;
 		in_active_bsp = (bsp_index == global_structure_bsp_index || bsp_index == NONE);
 		braindead = TEST_FLAG(enc_def->flags, _encounter_braindead_bit);
+		is_3d = TEST_FLAG(enc_def->flags, _encounter_3d_firing_positions_bit);
 		is_human_team = enc_def->team_index == _game_team_human ||
 			enc_def->team_index == _game_team_player ||
 			game_team_is_ally(_game_team_player, enc_def->team_index);
@@ -1132,10 +1244,10 @@ static void firefight_discover_encounters_and_spawns(
 			}
 		}
 
-		/* pick a valid enemy encounter to own our Firefight actors */
+		/* pick a valid ground enemy encounter to own our Firefight actors */
 		if (datum != NONE && is_enemy && !braindead)
 		{
-			if (firefight.encounter_index == NONE && in_active_bsp)
+			if (firefight.encounter_index == NONE && in_active_bsp && !is_3d)
 			{
 				firefight.encounter_index = datum;
 				firefight.squad_index = 0;
@@ -1149,12 +1261,17 @@ static void firefight_discover_encounters_and_spawns(
 			}
 		}
 
-		/* pick a distinct encounter for allied UNSC Marines; most campaign maps
-		leave encounter team_index as _game_team_default (0) and assign teams at
-		runtime, so any unused second encounter in the active BSP works once its
-		runtime team_index is set to _game_team_human */
+		/* pick a distinct encounter for allied UNSC Marines (or 3D encounter for
+		allied Forerunner Sentinels on Marine-less Forerunner maps) */
 		if (datum != NONE && datum != firefight.encounter_index)
 		{
+			if (firefight.ally_is_sentinel && is_3d && !braindead)
+			{
+				if (sentinel_ally_bsp == NONE && in_active_bsp)
+					sentinel_ally_bsp = datum;
+				else if (sentinel_ally_any == NONE)
+					sentinel_ally_any = datum;
+			}
 			if (is_human_team)
 			{
 				if (!braindead && firefight.ally_encounter_index == NONE && in_active_bsp)
@@ -1210,6 +1327,13 @@ static void firefight_discover_encounters_and_spawns(
 		firefight.encounter_index = fallback_encounter;
 		firefight.squad_index = fallback_squad;
 		firefight.encounter_team = fallback_team;
+	}
+	if (firefight.ally_is_sentinel)
+	{
+		if (sentinel_ally_bsp != NONE && sentinel_ally_bsp != firefight.encounter_index)
+			firefight.ally_encounter_index = sentinel_ally_bsp;
+		else if (sentinel_ally_any != NONE && sentinel_ally_any != firefight.encounter_index)
+			firefight.ally_encounter_index = sentinel_ally_any;
 	}
 	if (firefight.ally_encounter_index == NONE || firefight.ally_encounter_index == firefight.encounter_index)
 		firefight.ally_encounter_index = fallback_ally_encounter;
@@ -2319,7 +2443,7 @@ static void firefight_reinforce_allies(
 		if (announce && !firefight.no_allies_notified)
 		{
 			firefight.no_allies_notified = TRUE;
-			firefight_announce("No UNSC Marines on this map (solo Spartan defense)");
+			firefight_announce("No allied units on this map (solo Spartan defense)");
 		}
 		return;
 	}
@@ -2345,6 +2469,13 @@ static void firefight_reinforce_allies(
 		{
 			platform_log("Firefight: no free spot near player for ally %d", (int)firefight.ally_count);
 			break;
+		}
+		if (firefight.ally_is_sentinel)
+		{
+			real top_z;
+
+			firefight_beam_ceiling_z(&location.position, 4.0f, &top_z);
+			location.position.z = MIN(location.position.z + 1.3f, top_z - 0.55f);
 		}
 		location.facing = (real)(firefight_rand() % 360) * (_pi / 180.0f);
 		location.cluster_index = NONE;
@@ -2404,8 +2535,16 @@ static void firefight_reinforce_allies(
 			char message[128];
 
 			firefight_play_cue(_firefight_cue_reinforce);
-			snprintf(message, sizeof(message), "UNSC reinforcements arrived (+%d %s)!",
-				(int)spawned, spawned == 1 ? "Marine" : "Marines");
+			if (firefight.ally_is_sentinel)
+			{
+				snprintf(message, sizeof(message), "Forerunner Sentinels deployed (+%d %s)!",
+					(int)spawned, spawned == 1 ? "Sentinel" : "Sentinels");
+			}
+			else
+			{
+				snprintf(message, sizeof(message), "UNSC reinforcements arrived (+%d %s)!",
+					(int)spawned, spawned == 1 ? "Marine" : "Marines");
+			}
 			firefight_announce(message);
 		}
 	}
@@ -2431,13 +2570,20 @@ static void firefight_push_aggro(
 	{
 		struct firefight_enemy *enemy = &firefight.enemies[index];
 		struct object_datum *unit = object_try_and_get_and_verify_type(enemy->unit_index, _object_mask_unit);
+		long actor_index;
 		long nearest_unit = player_units[0];
 		real best_dist_sq = 1e30f;
 		short p;
 		long prop_index;
 
-		if (!unit || enemy->actor_index == NONE)
+		if (!unit || TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
 			continue;
+		actor_index = enemy->is_swarm ?
+			((struct unit_datum *)unit)->unit.swarm_actor_index :
+			((struct unit_datum *)unit)->unit.actor_index;
+		if (actor_index == NONE)
+			continue;
+		enemy->actor_index = actor_index;
 		for (p = 0; p < player_count; p++)
 		{
 			real dsq = firefight_distance_sq(&unit->object.position, &player_positions[p]);
@@ -2448,11 +2594,11 @@ static void firefight_push_aggro(
 				nearest_unit = player_units[p];
 			}
 		}
-		prop_index = prop_get_base_by_unit_index(enemy->actor_index, nearest_unit, TRUE, FALSE);
+		prop_index = prop_get_base_by_unit_index(actor_index, nearest_unit, TRUE, FALSE);
 		if (prop_index != NONE)
-			actor_handle_unit_effect(enemy->actor_index, prop_index, FIREFIGHT_UNIT_EFFECT_MAGIC_SIGHT);
+			actor_handle_unit_effect(actor_index, prop_index, FIREFIGHT_UNIT_EFFECT_MAGIC_SIGHT);
 		{
-			struct actor_datum *actor = actor_get(enemy->actor_index);
+			struct actor_datum *actor = actor_get(actor_index);
 
 			if (actor)
 			{
@@ -2585,11 +2731,17 @@ static long firefight_pick_variant_for_wave(
 	}
 	else if (wave <= 1)
 	{
-		desired_tier = 0;
+		if (firefight.tier0_swarm_only && firefight.tiers[1].count > 0)
+			desired_tier = roll < 45 ? 0 : 1;
+		else
+			desired_tier = 0;
 	}
 	else if (wave == 2)
 	{
-		desired_tier = roll < 70 ? 0 : 1;
+		if (firefight.tier0_swarm_only && firefight.tiers[1].count > 0)
+			desired_tier = roll < 35 ? 0 : 1;
+		else
+			desired_tier = roll < 70 ? 0 : 1;
 	}
 	else
 	{
@@ -2834,6 +2986,7 @@ static boolean firefight_materialize_enemy(
 {
 	struct actor_starting_location location;
 	long actor_index;
+	long unit_index;
 	struct actor_datum *actor;
 	struct object_datum *unit;
 
@@ -2862,8 +3015,11 @@ static boolean firefight_materialize_enemy(
 		return FALSE;
 
 	actor = actor_get(actor_index);
-	unit = actor && actor->meta.unit_index != NONE ?
-		object_try_and_get_and_verify_type(actor->meta.unit_index, _object_mask_unit) : NULL;
+	/* swarm actors (Flood Infection Forms) keep meta.unit_index == NONE and
+	prepend each placed unit onto meta.swarm_unit_index */
+	unit_index = actor ? (actor->meta.swarm ? actor->meta.swarm_unit_index : actor->meta.unit_index) : NONE;
+	unit = unit_index != NONE ?
+		object_try_and_get_and_verify_type(unit_index, _object_mask_unit) : NULL;
 	if (!unit)
 		return FALSE;
 
@@ -2872,8 +3028,8 @@ static boolean firefight_materialize_enemy(
 	{
 		effect_new_from_object(
 			firefight.spawn_effect_tag,
-			actor->meta.unit_index,
-			actor->meta.unit_index,
+			unit_index,
+			unit_index,
 			NONE,
 			0.0f,
 			0.0f,
@@ -2886,8 +3042,9 @@ static boolean firefight_materialize_enemy(
 		struct firefight_enemy *slot = &firefight.enemies[firefight.enemy_count++];
 
 		slot->actor_index = actor_index;
-		slot->unit_index = actor->meta.unit_index;
+		slot->unit_index = unit_index;
 		slot->tier = beam->tier;
+		slot->is_swarm = actor->meta.swarm;
 		slot->nav_marked = FALSE;
 		slot->stuck_checks = 0;
 		slot->last_position = unit->object.position;
@@ -3352,29 +3509,37 @@ static void firefight_check_stuck_enemies(
 					min_player_sq > FIREFIGHT_STUCK_HIDDEN_DISTANCE * FIREFIGHT_STUCK_HIDDEN_DISTANCE))
 			{
 				enemy->stuck_checks++;
-				if (enemy->stuck_checks == 2 && enemy->actor_index != NONE)
+				if (enemy->stuck_checks == 2)
 				{
-					/* wake-up nudge before relocating */
-					struct actor_datum *actor = actor_get(enemy->actor_index);
-					long prop_index = prop_get_base_by_unit_index(enemy->actor_index, nearest_unit, TRUE, FALSE);
+					/* wake-up nudge before relocating (resolve live actor for split/merged swarms) */
+					long live_actor = enemy->is_swarm ?
+						((struct unit_datum *)unit)->unit.swarm_actor_index :
+						((struct unit_datum *)unit)->unit.actor_index;
 
-					actor_set_active(enemy->actor_index, TRUE);
-					actor_set_dormant(enemy->actor_index, FALSE);
-					if (actor)
+					if (live_actor != NONE)
 					{
-						actor->external_orders.disable_charging = FALSE;
-						actor->emotions.forced_to_charge = TRUE;
+						struct actor_datum *actor = actor_get(live_actor);
+						long prop_index = prop_get_base_by_unit_index(live_actor, nearest_unit, TRUE, FALSE);
+
+						enemy->actor_index = live_actor;
+						actor_set_active(live_actor, TRUE);
+						actor_set_dormant(live_actor, FALSE);
+						if (actor)
+						{
+							actor->external_orders.disable_charging = FALSE;
+							actor->emotions.forced_to_charge = TRUE;
+						}
+						if (prop_index != NONE)
+							actor_handle_unit_effect(live_actor, prop_index, FIREFIGHT_UNIT_EFFECT_MAGIC_SIGHT);
 					}
-					if (prop_index != NONE)
-						actor_handle_unit_effect(enemy->actor_index, prop_index, FIREFIGHT_UNIT_EFFECT_MAGIC_SIGHT);
 				}
 				if (enemy->stuck_checks >= limit_checks)
 				{
-					/* relocate a hopelessly stuck or hill-trapped straggler via fresh beam-in */
+					/* relocate a hopelessly stuck or hill-trapped straggler via fresh beam-in;
+					object_delete triggers ai_handle_deleted_object which safely deletes a
+					normal actor or detaches only this unit from a shared swarm */
 					if (enemy->nav_marked)
 						hud_deactivate_team_nav_point_with_object(_game_team_player, enemy->unit_index);
-					if (enemy->actor_index != NONE)
-						actor_delete(enemy->actor_index, FALSE);
 					object_delete(enemy->unit_index);
 					firefight.enemies[index] = firefight.enemies[--firefight.enemy_count];
 					firefight.remaining_to_spawn++;
@@ -3528,6 +3693,13 @@ boolean firefight_ally_guard_point(
 			firefight.allies[index].rally_surface_index != NONE)
 		{
 			*out_point = firefight.allies[index].rally_point;
+			if (firefight.ally_is_sentinel)
+			{
+				real top_z;
+
+				firefight_beam_ceiling_z(out_point, 4.0f, &top_z);
+				out_point->z = MIN(out_point->z + 1.4f, top_z - 0.55f);
+			}
 			*out_surface_index = firefight.allies[index].rally_surface_index;
 			*out_radius = FIREFIGHT_ALLY_GUARD_RADIUS;
 			return TRUE;
@@ -3856,6 +4028,48 @@ static void firefight_update_zone_breach(
 			firefight_distance_sq(&unit->object.position, &firefight.zone_center) <= breach_r_sq)
 		{
 			count++;
+		}
+	}
+	/* also detect untracked Flood Infection Forms popped out of exploding Carrier Forms */
+	if (firefight.encounter_index != NONE)
+	{
+		struct data_iterator actor_iter;
+		struct actor_datum *actor;
+
+		data_iterator_new(&actor_iter, actor_data);
+		while ((actor = (struct actor_datum *)data_iterator_next(&actor_iter)) != NULL)
+		{
+			long unit_index;
+
+			if (!actor->meta.swarm || actor->meta.encounter_index != firefight.encounter_index)
+				continue;
+			unit_index = actor->meta.swarm_unit_index;
+			while (unit_index != NONE)
+			{
+				struct object_datum *unit = object_try_and_get_and_verify_type(unit_index, _object_mask_unit);
+				long next_unit;
+				boolean tracked = FALSE;
+
+				if (!unit)
+					break;
+				next_unit = ((struct unit_datum *)unit)->unit.swarm_next_unit_index;
+				if (!TEST_FLAG(unit->object.damage_flags, _object_dead_bit) &&
+					(real)fabs(unit->object.position.z - firefight.zone_center.z) <= 2.5f &&
+					firefight_distance_sq(&unit->object.position, &firefight.zone_center) <= breach_r_sq)
+				{
+					for (index = 0; index < firefight.enemy_count; index++)
+					{
+						if (firefight.enemies[index].unit_index == unit_index)
+						{
+							tracked = TRUE;
+							break;
+						}
+					}
+					if (!tracked)
+						count++;
+				}
+				unit_index = next_unit;
+			}
 		}
 	}
 	if (count > 0)
@@ -4326,15 +4540,17 @@ void firefight_initialize_for_new_map(
 		struct equipment_definition *hp_def = firefight.health_pack_tag != NONE ?
 			equipment_definition_get(firefight.health_pack_tag) : NULL;
 
-		platform_log("Firefight: active mode=%s map=%s best=W%d/%ld (%d variants: T0=%d T1=%d T2=%d T3=%d; %d ally variants, ally_enc=%ld; %d spawn spots; hp=0x%lx(pt=%.2f) os=0x%lx camo=0x%lx gren=%d weap=%d)",
+		platform_log("Firefight: active mode=%s map=%s best=W%d/%ld (%d variants: T0=%d(swarm=%d) T1=%d T2=%d T3=%d; %d %s variants, ally_enc=%ld; %d spawn spots; hp=0x%lx(pt=%.2f) os=0x%lx camo=0x%lx gren=%d weap=%d)",
 			firefight_mode_label(),
 			firefight.map_key,
 			(int)firefight.map_best_wave,
 			firefight.map_best_score,
 			(int)total_variants,
-			(int)firefight.tiers[0].count, (int)firefight.tiers[1].count,
+			(int)firefight.tiers[0].count, (int)firefight.tier0_swarm_only, (int)firefight.tiers[1].count,
 			(int)firefight.tiers[2].count, (int)firefight.tiers[3].count,
-			(int)firefight.ally_variant_count, (long)firefight.ally_encounter_index,
+			(int)firefight.ally_variant_count,
+			firefight.ally_is_sentinel ? "sentinel" : "marine",
+			(long)firefight.ally_encounter_index,
 			(int)firefight.spawn_point_count,
 			(unsigned long)firefight.health_pack_tag,
 			hp_def ? hp_def->equipment.powerup_time : -1.0f,
