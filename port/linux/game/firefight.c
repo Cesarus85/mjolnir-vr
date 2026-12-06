@@ -287,7 +287,6 @@ struct firefight_ally
 	long unit_index;
 	real_point3d rally_point;
 	real_point3d rally_anchor;
-	real_point3d spawn_position;
 	long rally_surface_index;
 	boolean rally_valid;
 };
@@ -324,7 +323,6 @@ static struct
 	long next_aggro_tick;
 	long next_rally_tick;
 	long next_stuck_tick;
-	long next_ally_log_tick;
 
 	/* chosen arena start hub (varies each match across active BSP) */
 	boolean has_arena_start;
@@ -2440,44 +2438,6 @@ static void firefight_update_ally_rally_points(
 	}
 }
 
-static void firefight_log_ally_movement(
-	void)
-{
-	real total_rally_dist = 0.0f;
-	real max_moved = 0.0f;
-	short counted = 0;
-	short valid_surfaces = 0;
-	short index;
-
-	if (firefight.ally_count <= 0)
-		return;
-	for (index = 0; index < firefight.ally_count; index++)
-	{
-		struct firefight_ally const *ally = &firefight.allies[index];
-		struct object_datum *unit = object_try_and_get_and_verify_type(ally->unit_index, _object_mask_unit);
-
-		if (!unit)
-			continue;
-		if (ally->rally_valid && ally->rally_surface_index != NONE)
-		{
-			real moved = (real)sqrt(firefight_distance_sq(&unit->object.position, &ally->spawn_position));
-
-			total_rally_dist += (real)sqrt(firefight_distance_sq(&unit->object.position, &ally->rally_point));
-			if (moved > max_moved)
-				max_moved = moved;
-			valid_surfaces++;
-		}
-		counted++;
-	}
-	if (counted > 0)
-	{
-		platform_log("Firefight: Allies (%d alive, %d nav-valid): avg_to_rally=%.1fwu max_moved=%.1fwu",
-			(int)counted, (int)valid_surfaces,
-			valid_surfaces > 0 ? total_rally_dist / (real)valid_surfaces : -1.0f,
-			max_moved);
-	}
-}
-
 /* counts how many outer-ring walkable spawn points are genuinely A*-connected to hub */
 static short firefight_count_reachable_spawns(
 	real_point3d const *hub,
@@ -3105,7 +3065,6 @@ static short firefight_reinforce_allies_up_to(
 			break;
 		firefight.allies[firefight.ally_count].actor_index = actor_index;
 		firefight.allies[firefight.ally_count].unit_index = actor->meta.unit_index;
-		firefight.allies[firefight.ally_count].spawn_position = unit->object.position;
 		firefight.allies[firefight.ally_count].rally_surface_index = NONE;
 		firefight.allies[firefight.ally_count].rally_valid = FALSE;
 		firefight.ally_count++;
@@ -6166,7 +6125,6 @@ void firefight_update(
 			firefight_reinforce_allies(TRUE);
 			firefight_update_ally_rally_points(TRUE);
 			firefight.next_rally_tick = now + FIREFIGHT_RALLY_INTERVAL_TICKS;
-			firefight.next_ally_log_tick = now + 5 * TICKS_PER_SECOND;
 			firefight.starting_gear_checked = TRUE;
 		}
 	}
@@ -6220,11 +6178,6 @@ void firefight_update(
 		firefight_update_ally_rally_points(patrol_shift);
 		firefight_maintain_zone_beacon();
 		firefight.next_rally_tick = now + FIREFIGHT_RALLY_INTERVAL_TICKS;
-	}
-	if (now <= 60 * TICKS_PER_SECOND && now >= firefight.next_ally_log_tick)
-	{
-		firefight_log_ally_movement();
-		firefight.next_ally_log_tick = now + 5 * TICKS_PER_SECOND;
 	}
 
 	if (firefight.phase == _firefight_phase_prep || firefight.phase == _firefight_phase_intermission)
