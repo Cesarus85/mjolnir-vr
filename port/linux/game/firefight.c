@@ -195,6 +195,8 @@ enum
 /* Halo world scale: 1 wu ~= 3.05 m (Spartan sprint ~= 2.25 wu/s) */
 #define FIREFIGHT_ZONE_RADIUS 4.2f
 #define FIREFIGHT_ZONE_HOLD_BUFFER 1.5f
+#define FIREFIGHT_ZONE_BELOW_Z 5.0f
+#define FIREFIGHT_ZONE_ABOVE_Z 3.0f
 #define FIREFIGHT_MIN_SPAWN_DISTANCE 11.0f
 #define FIREFIGHT_MIN_PLAYER_DISTANCE 10.0f
 #define FIREFIGHT_IDEAL_MIN_DISTANCE 14.0f
@@ -1975,7 +1977,7 @@ static void firefight_build_zone_ring(
 			origin.z += 2.5f;
 			down.i = 0.0f;
 			down.j = 0.0f;
-			down.k = -5.0f;
+			down.k = -8.5f;
 			if (collision_bsp_test_vector(
 				FLAG(_collision_test_front_facing_surfaces_bit),
 				bsp,
@@ -1989,13 +1991,23 @@ static void firefight_build_zone_ring(
 				real_point3d ground;
 
 				point_from_line3d(&origin, &down, hit.t, &ground);
-				pt.z = PIN(ground.z, firefight.zone_center.z - 2.0f, firefight.zone_center.z + 2.0f);
+				pt.z = PIN(ground.z,
+					firefight.zone_center.z - FIREFIGHT_ZONE_BELOW_Z,
+					firefight.zone_center.z + 2.5f);
 			}
 		}
 		firefight.zone_ring[index] = pt;
 	}
 	firefight_beam_ceiling_z(&firefight.zone_center, 6.5f, &firefight.zone_spire_top_z);
 	firefight.zone_ring_valid = TRUE;
+}
+
+/* empty item anchor is only needed to give remote unmodified OpenCE co-op clients
+Halo's native HUD crown/flag waypoint; solo players already see the 3D KotH beacon */
+static boolean firefight_needs_zone_beacon(
+	void)
+{
+	return global_network_game_server_get() != NULL && firefight_total_players() > 1;
 }
 
 static void firefight_spawn_zone_beacon(
@@ -2007,7 +2019,7 @@ static void firefight_spawn_zone_beacon(
 	struct object_datum *obj;
 	short icon;
 
-	if (tag_index == NONE)
+	if (tag_index == NONE || !firefight_needs_zone_beacon())
 		return;
 	object_placement_data_new(&placement, tag_index, NONE);
 	placement.position = firefight.zone_center;
@@ -2069,6 +2081,18 @@ static void firefight_maintain_zone_beacon(
 
 	if (!firefight.zone_locked || firefight.zone_flag_index != NONE)
 		return;
+	if (!firefight_needs_zone_beacon())
+	{
+		if (firefight.zone_beacon_object != NONE)
+		{
+			obj = object_try_and_get_and_verify_type(firefight.zone_beacon_object, _object_mask_item);
+			hud_deactivate_team_nav_point_with_object(_game_team_player, firefight.zone_beacon_object);
+			if (obj && obj->object.parent_object_index == NONE)
+				object_delete(firefight.zone_beacon_object);
+			firefight.zone_beacon_object = NONE;
+		}
+		return;
+	}
 	if (firefight.zone_beacon_object != NONE)
 	{
 		obj = object_try_and_get_and_verify_type(firefight.zone_beacon_object, _object_mask_item);
@@ -4530,6 +4554,18 @@ static void firefight_render_fx_beams(
 	}
 }
 
+static boolean firefight_point_in_zone(
+	real_point3d const *pos,
+	real radius_sq)
+{
+	real dx = pos->x - firefight.zone_center.x;
+	real dy = pos->y - firefight.zone_center.y;
+
+	return pos->z >= firefight.zone_center.z - FIREFIGHT_ZONE_BELOW_Z &&
+		pos->z <= firefight.zone_center.z + FIREFIGHT_ZONE_ABOVE_Z &&
+		(dx * dx + dy * dy) <= radius_sq;
+}
+
 static void firefight_update_zone_breach(
 	long now)
 {
@@ -4550,8 +4586,7 @@ static void firefight_update_zone_breach(
 
 		if (!unit || TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
 			continue;
-		if ((real)fabs(unit->object.position.z - firefight.zone_center.z) <= 2.5f &&
-			firefight_distance_sq(&unit->object.position, &firefight.zone_center) <= breach_r_sq)
+		if (firefight_point_in_zone(&unit->object.position, breach_r_sq))
 		{
 			count++;
 		}
@@ -4580,8 +4615,7 @@ static void firefight_update_zone_breach(
 					break;
 				next_unit = ((struct unit_datum *)unit)->unit.swarm_next_unit_index;
 				if (!TEST_FLAG(unit->object.damage_flags, _object_dead_bit) &&
-					(real)fabs(unit->object.position.z - firefight.zone_center.z) <= 2.5f &&
-					firefight_distance_sq(&unit->object.position, &firefight.zone_center) <= breach_r_sq)
+					firefight_point_in_zone(&unit->object.position, breach_r_sq))
 				{
 					for (index = 0; index < firefight.enemy_count; index++)
 					{
@@ -4660,9 +4694,10 @@ static void firefight_enter_game_over(
 	firefight_announce(message);
 }
 
-/* enforces keeping at least one living player inside the perimeter during active waves
-in Fortress and Defend Zone; after a 10-second warning, costs 1 life and recalls the team
-(or ends the match when out of lives). Returns TRUE if Game Over was entered. */
+/* enforces keeping at least one living defender (player or allied Marine/Sentinel/Elite)
+inside the perimeter during active waves in Fortress and Defend Zone; after a 10-second
+warning, costs 1 life and recalls players (or ends the match when out of lives).
+Returns TRUE if Game Over was entered. */
 static boolean firefight_update_zone_presence(
 	void)
 {
@@ -4693,14 +4728,28 @@ static boolean firefight_update_zone_presence(
 
 	for (index = 0; index < player_count; index++)
 	{
-		real dx = players[index].x - firefight.zone_center.x;
-		real dy = players[index].y - firefight.zone_center.y;
-		real dz = (real)fabs(players[index].z - firefight.zone_center.z);
-
-		if (dz <= 3.0f && (dx * dx + dy * dy) <= hold_r_sq)
+		if (firefight_point_in_zone(&players[index], hold_r_sq))
 		{
 			any_inside = TRUE;
 			break;
+		}
+	}
+
+	/* living allied squad members holding the perimeter cover tactical player sorties */
+	if (!any_inside)
+	{
+		for (index = 0; index < firefight.ally_count; index++)
+		{
+			struct object_datum *unit = object_try_and_get_and_verify_type(
+				firefight.allies[index].unit_index, _object_mask_unit);
+
+			if (!unit || TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+				continue;
+			if (firefight_point_in_zone(&unit->object.position, hold_r_sq))
+			{
+				any_inside = TRUE;
+				break;
+			}
 		}
 	}
 
