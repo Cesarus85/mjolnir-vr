@@ -115,6 +115,11 @@ enum
 	_firefight_fx_supply = 0,
 	_firefight_fx_ally,
 
+	/* map-discovered allied unit types */
+	_firefight_ally_marines = 0,
+	_firefight_ally_sentinels,
+	_firefight_ally_elites,
+
 	/* themed wave variants */
 	_firefight_wave_normal = 0,
 	_firefight_wave_swarm,
@@ -345,7 +350,7 @@ static struct
 	long supply_health_packs[FIREFIGHT_MAX_SUPPLY_PACKS];
 	short supply_health_pack_count;
 
-	/* allied UNSC Marines (or Forerunner Sentinels on Marine-less Forerunner maps) */
+	/* allied AI squad (Marines, Sentinels on Forerunner maps, or Sangheili Elites on Flood maps) */
 	struct firefight_ally allies[FIREFIGHT_MAX_ALLIES];
 	short ally_count;
 	short last_desired_allies;
@@ -353,7 +358,7 @@ static struct
 	short ally_squad_index;
 	long ally_variants[FIREFIGHT_MAX_ALLY_VARIANTS];
 	short ally_variant_count;
-	boolean ally_is_sentinel;
+	short ally_kind;
 
 	/* map-discovered enemy encounter (for team/follow/magic-sight) */
 	long encounter_index;
@@ -1159,6 +1164,8 @@ static boolean firefight_variant_is_ally(
 		return actor->type == _actor_sentinel;
 	if (variant->ranged_combat.reference.index == NONE)
 		return FALSE;
+	if (allow_mode == 3)
+		return actor->type == _actor_elite;
 	if (actor->type == _actor_marine)
 		return TRUE;
 	return allow_mode == 1 && actor->type == _actor_crew;
@@ -1177,6 +1184,21 @@ static boolean firefight_variant_is_sentinel(
 		return FALSE;
 	actor = actor_definition_get(variant->actor_reference.index);
 	return actor != NULL && actor->type == _actor_sentinel;
+}
+
+static boolean firefight_variant_is_elite(
+	long variant_index)
+{
+	struct actor_variant_definition *variant;
+	struct actor_definition *actor;
+
+	if (variant_index == NONE)
+		return FALSE;
+	variant = actor_variant_definition_get(variant_index);
+	if (!variant || variant->actor_reference.index == NONE)
+		return FALSE;
+	actor = actor_definition_get(variant->actor_reference.index);
+	return actor != NULL && actor->type == _actor_elite;
 }
 
 static boolean firefight_variant_is_swarm(
@@ -1200,8 +1222,9 @@ static void firefight_discover_variants(
 	long index;
 	short tier;
 	short non_sentinel_enemies = 0;
+	short non_elite_enemies = 0;
 
-	firefight.ally_is_sentinel = FALSE;
+	firefight.ally_kind = _firefight_ally_marines;
 	firefight.tier0_swarm_only = FALSE;
 
 	for (index = 0; index < scenario->ai_actor_palette.count; index++)
@@ -1251,7 +1274,7 @@ static void firefight_discover_variants(
 				firefight_add_ally_variant(ref->index);
 		}
 	}
-	/* count non-Sentinel enemy variants before deciding on Sentinel ally fallback */
+	/* count non-Sentinel and non-Elite enemy variants before deciding on ally fallbacks */
 	for (tier = 0; tier < FIREFIGHT_TIERS; tier++)
 	{
 		short i;
@@ -1260,11 +1283,13 @@ static void firefight_discover_variants(
 		{
 			if (!firefight_variant_is_sentinel(firefight.tiers[tier].variants[i]))
 				non_sentinel_enemies++;
+			if (!firefight_variant_is_elite(firefight.tiers[tier].variants[i]))
+				non_elite_enemies++;
 		}
 	}
-	/* on Marine-less Forerunner maps (e.g. The Library) where Flood/Covenant are
-	present, recruit the map's Forerunner Sentinels as allied wingmen just as in
-	campaign, and keep Sentinels out of the enemy pool when allies are enabled */
+	/* on Marine-less Forerunner maps (e.g. The Library, Two Betrayals, The Maw) where
+	Flood/Covenant are present, recruit the map's Forerunner Sentinels as allied wingmen
+	and keep Sentinels out of the enemy pool while allies are enabled */
 	if (firefight.ally_variant_count == 0 && non_sentinel_enemies > 0)
 	{
 		for (index = 0; index < scenario->ai_actor_palette.count; index++)
@@ -1277,7 +1302,7 @@ static void firefight_discover_variants(
 		}
 		if (firefight.ally_variant_count > 0)
 		{
-			firefight.ally_is_sentinel = TRUE;
+			firefight.ally_kind = _firefight_ally_sentinels;
 			if (config_integer("game.firefight_allies") > 0)
 			{
 				for (tier = 0; tier < FIREFIGHT_TIERS; tier++)
@@ -1288,6 +1313,42 @@ static void firefight_discover_variants(
 					while (i < pool->count)
 					{
 						if (firefight_variant_is_sentinel(pool->variants[i]))
+						{
+							pool->variants[i] = pool->variants[--pool->count];
+							continue;
+						}
+						i++;
+					}
+				}
+			}
+		}
+	}
+	/* on maps with neither Marines/Crew nor Sentinels (e.g. Keyes) where Flood/other
+	enemies exist alongside Elites, recruit the map's armed Sangheili Elites as allied
+	warriors and remove Covenant Elites from the enemy pool while allies are enabled */
+	if (firefight.ally_variant_count == 0 && non_elite_enemies > 0)
+	{
+		for (index = 0; index < scenario->ai_actor_palette.count; index++)
+		{
+			struct tag_reference *ref = TAG_BLOCK_GET_ELEMENT(
+				&scenario->ai_actor_palette, index, struct tag_reference);
+
+			if (ref && ref->index != NONE && firefight_variant_is_ally(ref->index, 3))
+				firefight_add_ally_variant(ref->index);
+		}
+		if (firefight.ally_variant_count > 0)
+		{
+			firefight.ally_kind = _firefight_ally_elites;
+			if (config_integer("game.firefight_allies") > 0)
+			{
+				for (tier = 0; tier < FIREFIGHT_TIERS; tier++)
+				{
+					struct firefight_variant_pool *pool = &firefight.tiers[tier];
+					short i = 0;
+
+					while (i < pool->count)
+					{
+						if (firefight_variant_is_elite(pool->variants[i]))
 						{
 							pool->variants[i] = pool->variants[--pool->count];
 							continue;
@@ -1422,7 +1483,7 @@ static void firefight_discover_encounters_and_spawns(
 		allied Forerunner Sentinels on Marine-less Forerunner maps) */
 		if (datum != NONE && datum != firefight.encounter_index)
 		{
-			if (firefight.ally_is_sentinel && is_3d && !braindead)
+			if (firefight.ally_kind == _firefight_ally_sentinels && is_3d && !braindead)
 			{
 				if (sentinel_ally_bsp == NONE && in_active_bsp)
 					sentinel_ally_bsp = datum;
@@ -1490,7 +1551,7 @@ static void firefight_discover_encounters_and_spawns(
 		firefight.squad_index = fallback_squad;
 		firefight.encounter_team = fallback_team;
 	}
-	if (firefight.ally_is_sentinel)
+	if (firefight.ally_kind == _firefight_ally_sentinels)
 	{
 		if (sentinel_ally_bsp != NONE && sentinel_ally_bsp != firefight.encounter_index)
 			firefight.ally_encounter_index = sentinel_ally_bsp;
@@ -2029,7 +2090,7 @@ static void firefight_update_ally_rally_points(
 			real_point3d grounded;
 			long surf = NONE;
 
-			if (firefight.ally_is_sentinel)
+			if (firefight.ally_kind == _firefight_ally_sentinels)
 			{
 				angle += (real)(firefight.sentinel_patrol_step & 7) * (_pi * 2.0f / 8.0f);
 				radius = firefight.zone_locked ? 3.0f : 2.6f;
@@ -2677,7 +2738,7 @@ static void firefight_reinforce_allies(
 		/* Sentinels use 3D flight and can snag on narrow indoor doorways during
 		prep, so deploy them directly over the locked Defend Zone when present */
 		real_point3d anchor = (firefight.zone_locked &&
-			(firefight.ally_is_sentinel || firefight.phase != _firefight_phase_prep ||
+			(firefight.ally_kind == _firefight_ally_sentinels || firefight.phase != _firefight_phase_prep ||
 				firefight.mode == _firefight_mode_fortress)) ?
 			firefight.zone_center : players[firefight.ally_count % MAX(player_count, 1)];
 		long variant = firefight.ally_variants[firefight_rand() % (unsigned long)firefight.ally_variant_count];
@@ -2692,7 +2753,7 @@ static void firefight_reinforce_allies(
 			platform_log("Firefight: no free spot near player for ally %d", (int)firefight.ally_count);
 			break;
 		}
-		if (firefight.ally_is_sentinel)
+		if (firefight.ally_kind == _firefight_ally_sentinels)
 		{
 			real top_z;
 
@@ -2757,10 +2818,15 @@ static void firefight_reinforce_allies(
 			char message[128];
 
 			firefight_play_cue(_firefight_cue_reinforce);
-			if (firefight.ally_is_sentinel)
+			if (firefight.ally_kind == _firefight_ally_sentinels)
 			{
 				snprintf(message, sizeof(message), "Forerunner Sentinels deployed (+%d %s)!",
 					(int)spawned, spawned == 1 ? "Sentinel" : "Sentinels");
+			}
+			else if (firefight.ally_kind == _firefight_ally_elites)
+			{
+				snprintf(message, sizeof(message), "Sangheili allies arrived (+%d %s)!",
+					(int)spawned, spawned == 1 ? "Elite" : "Elites");
 			}
 			else
 			{
@@ -4111,7 +4177,7 @@ boolean firefight_ally_guard_point(
 			firefight.allies[index].rally_surface_index != NONE)
 		{
 			*out_point = firefight.allies[index].rally_point;
-			if (firefight.ally_is_sentinel)
+			if (firefight.ally_kind == _firefight_ally_sentinels)
 			{
 				real top_z;
 
@@ -4509,6 +4575,48 @@ static void firefight_update_zone_breach(
 	}
 }
 
+/* subtle cyan overhead diamond above allied Sangheili Elites so players never
+mistake friendly Elites for Flood Combat Forms in dark indoor corridors */
+static void firefight_render_ally_markers(
+	void)
+{
+	real_argb_color col;
+	short index;
+
+	if (firefight.ally_kind != _firefight_ally_elites || firefight.ally_count <= 0)
+		return;
+	col.alpha = 1.0f;
+	col.red = 0.25f;
+	col.green = 0.96f;
+	col.blue = 1.0f;
+	for (index = 0; index < firefight.ally_count; index++)
+	{
+		struct object_datum *unit = object_try_and_get_and_verify_type(
+			firefight.allies[index].unit_index, _object_mask_unit);
+		real_point3d c, top, bot, n, s, e, w;
+		real r = 0.14f;
+
+		if (!unit || TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+			continue;
+		c = unit->object.position;
+		c.z += 1.08f;
+		top = c; top.z += r;
+		bot = c; bot.z -= r;
+		n = c; n.y += r;
+		s = c; s.y -= r;
+		e = c; e.x += r;
+		w = c; w.x -= r;
+		render_debug_line(TRUE, &top, &n, &col);
+		render_debug_line(TRUE, &top, &s, &col);
+		render_debug_line(TRUE, &top, &e, &col);
+		render_debug_line(TRUE, &top, &w, &col);
+		render_debug_line(TRUE, &bot, &n, &col);
+		render_debug_line(TRUE, &bot, &s, &col);
+		render_debug_line(TRUE, &bot, &e, &col);
+		render_debug_line(TRUE, &bot, &w, &col);
+	}
+}
+
 void firefight_render_zone_visual(
 	void)
 {
@@ -4519,6 +4627,7 @@ void firefight_render_zone_visual(
 		return;
 	firefight_render_spawn_beams();
 	firefight_render_fx_beams();
+	firefight_render_ally_markers();
 	pulse = firefight.zone_breached ?
 		(0.65f + 0.35f * (real)sin((real)(system_milliseconds() % 6283UL) * 0.011f)) :
 		(0.80f + 0.20f * (real)sin((real)(system_milliseconds() % 6283UL) * 0.003f));
@@ -4967,7 +5076,8 @@ void firefight_initialize_for_new_map(
 			(int)firefight.tiers[0].count, (int)firefight.tier0_swarm_only, (int)firefight.tiers[1].count,
 			(int)firefight.tiers[2].count, (int)firefight.tiers[3].count,
 			(int)firefight.ally_variant_count,
-			firefight.ally_is_sentinel ? "sentinel" : "marine",
+			firefight.ally_kind == _firefight_ally_sentinels ? "sentinel" :
+			firefight.ally_kind == _firefight_ally_elites ? "elite" : "marine",
 			(long)firefight.ally_encounter_index,
 			(int)firefight.spawn_point_count,
 			(unsigned long)firefight.health_pack_tag,
@@ -5086,7 +5196,8 @@ void firefight_update(
 
 	if (now >= firefight.next_rally_tick)
 	{
-		boolean patrol_shift = firefight.ally_is_sentinel && now >= firefight.next_patrol_shift_tick;
+		boolean patrol_shift = firefight.ally_kind == _firefight_ally_sentinels &&
+			now >= firefight.next_patrol_shift_tick;
 
 		if (patrol_shift)
 		{

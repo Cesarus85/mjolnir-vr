@@ -849,14 +849,14 @@ static const struct config_setting config_settings[] =
 		"level against escalating waves of the map's own Covenant, Flood or\n"
 		"Sentinel actors, with shared team lives and between-wave supply drops." },
 	{ "game.firefight_mode", _config_string, "\"survival\"", "HALO_FIREFIGHT_MODE", _environment_value, _platform_all,
-		"Firefight objective style: \"survival\" (roam freely, Marines follow\n"
+		"Firefight objective style: \"survival\" (roam freely, allies follow\n"
 		"players), \"fortress\" (lock your chosen position after prep as a marked\n"
 		"fortress), or \"zone\" (hold an auto-marked map zone that relocates\n"
 		"every 3 waves)." },
 	{ "game.firefight_allies", _config_integer, "0", "HALO_FIREFIGHT_ALLIES", _environment_value, _platform_all,
-		"Allied UNSC Marines fighting alongside players in Firefight (0 to 6;\n"
-		"0: none). Spawned from the campaign map's own Marine variants, following\n"
-		"the players and reinforced between waves." },
+		"Allied AI squad fighting alongside players in Firefight (0 to 6;\n"
+		"0: none). Uses the map's Marines, Forerunner Sentinels, or Sangheili\n"
+		"Elites and reinforces fallen allies between waves." },
 
 	{ "game.downloaded_maps", _config_string, "\"\"", "HALO_DOWNLOADED_MAPS", _environment_value, _platform_all,
 		"Maps played as downloaded ones, besides those map sharing downloaded:\n"
