@@ -113,6 +113,7 @@ symbols in this file:
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
 #include "network_chat.h" /* port: port/linux/game/network_chat.c */
 #include "network_votekick.h" /* port: port/linux/game/network_votekick.c */
+#include "firefight.h" /* port: port/linux/game/firefight.c */
 #include "text/font_group.h"
 #include "text/text_group.h"
 #include "units/unit_definitions.h"
@@ -1623,6 +1624,8 @@ void hud_draw_screen(
 		network_chat_draw(render.local_player_index);
 		/* port: the players' vote running, its box (F1 yes, F2 no) */
 		network_votekick_draw(render.local_player_index);
+		/* port: Firefight status strip and Game Over summary card */
+		firefight_draw_hud(render.local_player_index);
 		mcc_hud_view_end(); /* port: no frame choice leaks to another view */
 	}
 

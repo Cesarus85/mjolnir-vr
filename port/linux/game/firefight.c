@@ -45,15 +45,22 @@ Design constraints:
 #include "interface/hud_definitions.h"
 #include "interface/hud_messaging.h"
 #include "interface/ui_widget.h"
+#include "items/equipment.h"
 #include "items/equipment_definitions.h"
 #include "items/items.h"
 #include "items/weapon_definitions.h"
 #include "items/weapons.h"
+#include "main/main.h"
+#include "math/integer_math.h"
 #include "networking/network_game_globals.h"
 #include "networking/network_game_manager.h"
+#include "networking/network_server_manager.h"
+#include "objects/damage.h"
 #include "objects/objects.h"
 #include "physics/collision_bsp.h"
 #include "physics/collisions.h"
+#include "rasterizer/rasterizer.h"
+#include "render/render.h"
 #include "render/render_debug.h"
 #include "render/render_debug_geometry.h"
 #include "scenario/scenario.h"
@@ -61,6 +68,8 @@ Design constraints:
 #include "sound/game_sound.h"
 #include "structures/structure_bsp_definitions.h"
 #include "tag_files/tag_files.h"
+#include "text/draw_string.h"
+#include "text/font_group.h"
 #include "units/bipeds.h"
 #include "units/units.h"
 
@@ -97,11 +106,19 @@ enum
 	FIREFIGHT_MAX_BEAMS = 8,
 	FIREFIGHT_MAX_FX_BEAMS = 12,
 	FIREFIGHT_MAX_WEAPONS = 32,
+	FIREFIGHT_MAX_SUPPLY_PACKS = 8,
+	FIREFIGHT_MAX_SCORE_RECORDS = 64,
 	FIREFIGHT_MAX_LIVES = 12,
 
 	/* UNSC drop-beam visual styles */
 	_firefight_fx_supply = 0,
 	_firefight_fx_ally,
+
+	/* themed wave variants */
+	_firefight_wave_normal = 0,
+	_firefight_wave_swarm,
+	_firefight_wave_strike,
+	_firefight_wave_boss,
 
 	/* native Halo audio cues */
 	_firefight_cue_tick = 0,
@@ -118,7 +135,10 @@ enum
 	FIREFIGHT_ZONE_RELOCATE_TICKS = 16 * TICKS_PER_SECOND,
 	FIREFIGHT_RESTART_PREP_TICKS = 8 * TICKS_PER_SECOND,
 	FIREFIGHT_INTERMISSION_TICKS = 10 * TICKS_PER_SECOND,
+	FIREFIGHT_GAME_OVER_TICKS = 9 * TICKS_PER_SECOND,
 	FIREFIGHT_SPAWN_INTERVAL_TICKS = 15,
+	FIREFIGHT_SWARM_SPAWN_INTERVAL_TICKS = 11,
+	FIREFIGHT_CLEAN_ZONE_MAX_BREACH_TICKS = 3 * TICKS_PER_SECOND,
 	FIREFIGHT_BEAM_TELEGRAPH_TICKS = 24, /* 0.80 s beam charge before enemy materializes */
 	FIREFIGHT_BEAM_DURATION_TICKS = 52,  /* ~1.73 s total slipspace beam effect */
 	FIREFIGHT_AGGRO_INTERVAL_TICKS = 45,
@@ -146,7 +166,10 @@ enum
 	_firefight_phase_prep,
 	_firefight_phase_wave,
 	_firefight_phase_intermission,
+	_firefight_phase_game_over,
 };
+
+#define FIREFIGHT_SCORES_PATH "t:\\firefight_scores.txt"
 
 /* Halo world scale: 1 wu ~= 3.05 m (Spartan sprint ~= 2.25 wu/s) */
 #define FIREFIGHT_ZONE_RADIUS 4.2f
@@ -269,13 +292,26 @@ static struct
 
 	/* wave & score state */
 	short wave;
+	short wave_kind;
 	short remaining_to_spawn;
 	short max_active;
+	long spawn_interval_ticks;
 	short lives;
 	long kills;
 	long score;
+	long wave_breach_ticks;
+	long total_zone_bonus;
 	short last_remaining_announced;
 	boolean starting_gear_checked;
+	boolean no_allies_notified;
+	boolean game_over_exited;
+
+	/* per-map persistent records (t:\firefight_scores.txt) */
+	char map_key[64];
+	short map_best_wave;
+	long map_best_score;
+	boolean new_wave_record;
+	boolean new_score_record;
 
 	/* player death & join-in-progress tracking */
 	boolean player_was_alive[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
@@ -289,6 +325,8 @@ static struct
 	struct firefight_fx_beam fx_beams[FIREFIGHT_MAX_FX_BEAMS];
 	short fx_beam_count;
 	long spawn_effect_tag;
+	long supply_health_packs[FIREFIGHT_MAX_SUPPLY_PACKS];
+	short supply_health_pack_count;
 
 	/* allied UNSC Marines (game.firefight_allies) */
 	struct firefight_ally allies[FIREFIGHT_MAX_ALLIES];
@@ -344,21 +382,209 @@ static real firefight_distance_sq(
 	return dx * dx + dy * dy + dz * dz;
 }
 
+static void firefight_ascii_to_wide(
+	char const *text,
+	wchar_t *wide,
+	short capacity)
+{
+	short index = 0;
+
+	if (!wide || capacity <= 0)
+		return;
+	if (text)
+	{
+		for (; index < capacity - 1 && text[index]; index++)
+			wide[index] = (wchar_t)(unsigned char)text[index];
+	}
+	wide[index] = 0;
+}
+
 static void firefight_announce(
 	char const *text)
 {
 	wchar_t wide[160];
-	short index;
 
 	if (!text || !text[0])
 		return;
 	platform_log("Firefight: %s", text);
-	for (index = 0; index < (short)NUMBEROF(wide) - 1 && text[index]; index++)
-		wide[index] = (wchar_t)(unsigned char)text[index];
-	wide[index] = 0;
+	firefight_ascii_to_wide(text, wide, (short)NUMBEROF(wide));
 	hud_print_message(0, wide);
 	if (game_connection() == _game_connection_network_server)
 		network_chat_host_notice(text);
+}
+
+static short firefight_wave_kind_for(
+	short wave)
+{
+	if (wave >= 5 && (wave % 5) == 0)
+		return _firefight_wave_boss;
+	if (wave >= 3 && (wave % 5) == 3)
+		return _firefight_wave_swarm;
+	if (wave >= 4 && (wave % 5) == 4)
+		return _firefight_wave_strike;
+	return _firefight_wave_normal;
+}
+
+static void firefight_extract_map_key(
+	char *out,
+	size_t out_size)
+{
+	struct network_game *net_game =
+		game_connection() == _game_connection_network_server ? network_game_get_game() : NULL;
+	char const *raw = (net_game && net_game->map.name[0]) ? net_game->map.name : main_get_map_name();
+	char const *base;
+	size_t len = 0;
+
+	if (!out || out_size == 0)
+		return;
+	if (!raw || !raw[0])
+	{
+		snprintf(out, out_size, "unknown");
+		return;
+	}
+	base = raw;
+	while (*raw)
+	{
+		if (*raw == '\\' || *raw == '/')
+			base = raw + 1;
+		raw++;
+	}
+	while (base[len] && len + 1 < out_size)
+	{
+		char c = base[len];
+
+		if (c >= 'A' && c <= 'Z')
+			c = (char)(c - 'A' + 'a');
+		else if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+			c = '_';
+		out[len++] = c;
+	}
+	out[len] = '\0';
+	if (len > 4 && strcmp(out + len - 4, ".map") == 0)
+		out[len - 4] = '\0';
+	if (!out[0])
+		snprintf(out, out_size, "unknown");
+}
+
+static void firefight_load_map_records(
+	void)
+{
+	FILE *file;
+	char line[160];
+
+	firefight.map_best_wave = 0;
+	firefight.map_best_score = 0;
+	firefight.new_wave_record = FALSE;
+	firefight.new_score_record = FALSE;
+	firefight_extract_map_key(firefight.map_key, sizeof(firefight.map_key));
+
+	file = fopen(FIREFIGHT_SCORES_PATH, "r");
+	if (!file)
+		return;
+	while (fgets(line, (int)sizeof(line), file))
+	{
+		char key[64];
+		int best_wave = 0;
+		long best_score = 0;
+
+		if (sscanf(line, "%63s %d %ld", key, &best_wave, &best_score) == 3 &&
+			strcmp(key, firefight.map_key) == 0)
+		{
+			firefight.map_best_wave = (short)MAX(best_wave, 0);
+			firefight.map_best_score = MAX(best_score, 0L);
+			break;
+		}
+	}
+	fclose(file);
+}
+
+static void firefight_update_and_save_records(
+	boolean wave_cleared)
+{
+	struct firefight_score_entry
+	{
+		char key[64];
+		int best_wave;
+		long best_score;
+	};
+	struct firefight_score_entry entries[FIREFIGHT_MAX_SCORE_RECORDS];
+	short entry_count = 0;
+	boolean changed = FALSE;
+	boolean found = FALSE;
+	FILE *file;
+	short index;
+
+	if (!firefight.map_key[0])
+		firefight_extract_map_key(firefight.map_key, sizeof(firefight.map_key));
+
+	if ((wave_cleared || firefight.kills > 0 || firefight.wave > 1) &&
+		firefight.wave > firefight.map_best_wave)
+	{
+		firefight.map_best_wave = firefight.wave;
+		firefight.new_wave_record = TRUE;
+		changed = TRUE;
+	}
+	if (firefight.score > 0 && firefight.score > firefight.map_best_score)
+	{
+		firefight.map_best_score = firefight.score;
+		firefight.new_score_record = TRUE;
+		changed = TRUE;
+	}
+	if (!changed)
+		return;
+
+	file = fopen(FIREFIGHT_SCORES_PATH, "r");
+	if (file)
+	{
+		char line[160];
+
+		while (entry_count < FIREFIGHT_MAX_SCORE_RECORDS && fgets(line, (int)sizeof(line), file))
+		{
+			char key[64];
+			int best_wave = 0;
+			long best_score = 0;
+
+			if (sscanf(line, "%63s %d %ld", key, &best_wave, &best_score) == 3)
+			{
+				snprintf(entries[entry_count].key, sizeof(entries[entry_count].key), "%s", key);
+				entries[entry_count].best_wave = best_wave;
+				entries[entry_count].best_score = best_score;
+				entry_count++;
+			}
+		}
+		fclose(file);
+	}
+	for (index = 0; index < entry_count; index++)
+	{
+		if (strcmp(entries[index].key, firefight.map_key) == 0)
+		{
+			if (firefight.map_best_wave > entries[index].best_wave)
+				entries[index].best_wave = firefight.map_best_wave;
+			if (firefight.map_best_score > entries[index].best_score)
+				entries[index].best_score = firefight.map_best_score;
+			found = TRUE;
+			break;
+		}
+	}
+	if (!found && entry_count < FIREFIGHT_MAX_SCORE_RECORDS)
+	{
+		snprintf(entries[entry_count].key, sizeof(entries[entry_count].key), "%s", firefight.map_key);
+		entries[entry_count].best_wave = firefight.map_best_wave;
+		entries[entry_count].best_score = firefight.map_best_score;
+		entry_count++;
+	}
+	file = fopen(FIREFIGHT_SCORES_PATH, "w");
+	if (file)
+	{
+		for (index = 0; index < entry_count; index++)
+		{
+			fprintf(file, "%s %d %ld\n",
+				entries[index].key, entries[index].best_wave, entries[index].best_score);
+		}
+		fclose(file);
+		platform_log("Firefight: saved record for %s (best_wave=%d, best_score=%ld)",
+			firefight.map_key, (int)firefight.map_best_wave, firefight.map_best_score);
+	}
 }
 
 static void firefight_play_cue(
@@ -1032,10 +1258,19 @@ static void firefight_discover_encounters_and_spawns(
 	}
 }
 
+static boolean firefight_equipment_has_duration(
+	long tag_index)
+{
+	struct equipment_definition *def = tag_index != NONE ? equipment_definition_get(tag_index) : NULL;
+
+	return def != NULL && (short)(def->equipment.powerup_time * 30.0f) > 0;
+}
+
 static void firefight_try_add_equipment(
 	long tag_index)
 {
 	struct equipment_definition *def;
+	boolean valid_time;
 	short i;
 
 	if (tag_index == NONE)
@@ -1043,19 +1278,31 @@ static void firefight_try_add_equipment(
 	def = equipment_definition_get(tag_index);
 	if (!def)
 		return;
+	/* players.c silently skips powerups whose powerup_time * 30 <= 0; prefer
+	tags with positive powerup_time over decorative variants */
+	valid_time = (short)(def->equipment.powerup_time * 30.0f) > 0;
 	switch (def->equipment.powerup_type)
 	{
 	case _equipment_powerup_health:
-		if (firefight.health_pack_tag == NONE)
+		if (firefight.health_pack_tag == NONE ||
+			(valid_time && !firefight_equipment_has_duration(firefight.health_pack_tag)))
+		{
 			firefight.health_pack_tag = tag_index;
+		}
 		break;
 	case _equipment_powerup_overshield:
-		if (firefight.overshield_tag == NONE)
+		if (firefight.overshield_tag == NONE ||
+			(valid_time && !firefight_equipment_has_duration(firefight.overshield_tag)))
+		{
 			firefight.overshield_tag = tag_index;
+		}
 		break;
 	case _equipment_powerup_active_camouflage:
-		if (firefight.camo_tag == NONE)
+		if (firefight.camo_tag == NONE ||
+			(valid_time && !firefight_equipment_has_duration(firefight.camo_tag)))
+		{
 			firefight.camo_tag = tag_index;
+		}
 		break;
 	case _equipment_powerup_grenade:
 		for (i = 0; i < firefight.grenade_tag_count; i++)
@@ -2069,6 +2316,11 @@ static void firefight_reinforce_allies(
 	{
 		platform_log("Firefight: cannot spawn %d allies (variants=%d, ally_enc=%ld)",
 			(int)desired, (int)firefight.ally_variant_count, (long)firefight.ally_encounter_index);
+		if (announce && !firefight.no_allies_notified)
+		{
+			firefight.no_allies_notified = TRUE;
+			firefight_announce("No UNSC Marines on this map (solo Spartan defense)");
+		}
 		return;
 	}
 	player_count = firefight_living_players(players, NULL, HALO_PORT_MAXIMUM_NETWORK_PLAYERS);
@@ -2312,22 +2564,37 @@ static long firefight_pick_variant_for_wave(
 	short *out_tier)
 {
 	unsigned long roll = firefight_rand() % 100;
+	short kind = firefight_wave_kind_for(wave);
 	short desired_tier;
 	short offset;
 
-	if (wave <= 1)
+	if (kind == _firefight_wave_swarm)
+	{
+		/* fast low-tier swarm rush (Grunts / Jackals / Flood) */
+		desired_tier = roll < 65 ? 0 : (roll < 92 ? 1 : 2);
+	}
+	else if (kind == _firefight_wave_strike)
+	{
+		/* heavy elite / assassin / combat-form strike squad */
+		desired_tier = roll < 15 ? 1 : (roll < 82 ? 2 : 3);
+	}
+	else if (kind == _firefight_wave_boss)
+	{
+		/* boss wave: heavy Hunter / Elite Major mix */
+		desired_tier = roll < 12 ? 0 : (roll < 38 ? 1 : (roll < 72 ? 2 : 3));
+	}
+	else if (wave <= 1)
+	{
 		desired_tier = 0;
+	}
 	else if (wave == 2)
+	{
 		desired_tier = roll < 70 ? 0 : 1;
-	else if (wave == 3)
-		desired_tier = roll < 45 ? 0 : (roll < 85 ? 1 : 2);
-	else if (wave == 4)
-		desired_tier = roll < 30 ? 0 : (roll < 65 ? 1 : (roll < 90 ? 2 : 3));
-	else if (wave % 5 == 0)
-		/* boss wave: heavy mix */
-		desired_tier = roll < 15 ? 0 : (roll < 45 ? 1 : (roll < 75 ? 2 : 3));
+	}
 	else
+	{
 		desired_tier = roll < 25 ? 0 : (roll < 55 ? 1 : (roll < 85 ? 2 : 3));
+	}
 
 	/* fall back cleanly if a map lacks a tier (e.g. no Hunters on Flood maps) */
 	for (offset = 0; offset < FIREFIGHT_TIERS; offset++)
@@ -2706,26 +2973,150 @@ static boolean firefight_spawn_one_enemy(
 	return TRUE;
 }
 
-static void firefight_spawn_supply_item(
+static long firefight_spawn_supply_item(
 	long tag_index,
 	real_point3d const *origin,
 	short spot_number)
 {
 	struct object_placement_data placement;
 	real_point3d spot;
+	long obj_index;
+	struct object_datum *obj;
 
-	if (tag_index == NONE)
-		return;
-	if (!coop_enemies_spread_position(origin, spot_number, NULL, &spot))
+	if (tag_index == NONE || !origin)
+		return NONE;
+	if (spot_number == 0 || !coop_enemies_spread_position(origin, spot_number, NULL, &spot))
 		spot = *origin;
 	spot.z += 0.35f;
 	object_placement_data_new(&placement, tag_index, NONE);
 	placement.position = spot;
-	object_new(&placement);
+	obj_index = object_new(&placement);
+	if (obj_index != NONE)
+	{
+		obj = object_try_and_get_and_verify_type(obj_index, _object_mask_item);
+		if (obj)
+			((struct item_datum *)obj)->item.last_owned_time = game_time_get();
+	}
+	return obj_index;
+}
+
+static void firefight_track_health_pack(
+	long obj_index)
+{
+	if (obj_index == NONE)
+		return;
+	if (firefight.supply_health_pack_count >= FIREFIGHT_MAX_SUPPLY_PACKS)
+	{
+		csmemmove(&firefight.supply_health_packs[0], &firefight.supply_health_packs[1],
+			(size_t)(FIREFIGHT_MAX_SUPPLY_PACKS - 1) * sizeof(firefight.supply_health_packs[0]));
+		firefight.supply_health_pack_count = FIREFIGHT_MAX_SUPPLY_PACKS - 1;
+	}
+	firefight.supply_health_packs[firefight.supply_health_pack_count++] = obj_index;
+}
+
+/* reliable VR walk-over fallback for Firefight-dropped health packs: honors Halo's
+rule (only heals body_vitality < 1.0f, never full health with low shields) even if
+the map's equipment tag has powerup_time == 0 or uneven terrain misses the tight sphere */
+static void firefight_check_supply_health_packs(
+	void)
+{
+	short index = 0;
+
+	while (index < firefight.supply_health_pack_count)
+	{
+		long pack_index = firefight.supply_health_packs[index];
+		struct object_datum *pack = object_try_and_get_and_verify_type(pack_index, _object_mask_equipment);
+		struct data_iterator iterator;
+		struct player_datum *player;
+		boolean consumed = FALSE;
+
+		if (!pack || pack->object.parent_object_index != NONE)
+		{
+			firefight.supply_health_packs[index] = firefight.supply_health_packs[--firefight.supply_health_pack_count];
+			continue;
+		}
+
+		data_iterator_new(&iterator, player_data);
+		while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+		{
+			struct object_datum *unit;
+			real dx, dy, dz;
+
+			if (player->unit_index == NONE || player->quit_out_of_game)
+				continue;
+			unit = object_try_and_get_and_verify_type(player->unit_index, _object_mask_unit);
+			if (!unit || TEST_FLAG(unit->object.damage_flags, _object_dead_bit) ||
+				unit->object.body_vitality >= 1.0f)
+			{
+				continue;
+			}
+			dx = unit->object.position.x - pack->object.position.x;
+			dy = unit->object.position.y - pack->object.position.y;
+			dz = unit->object.position.z - pack->object.position.z;
+			if (dx * dx + dy * dy <= 1.25f * 1.25f && (real)fabs(dz) <= 1.35f)
+			{
+				if (object_restore_body(player->unit_index))
+				{
+					if (player->local_player_index != NONE)
+					{
+						hud_picked_up_powerup(
+							(unsigned short)player->local_player_index,
+							pack->definition_index);
+						equipment_handle_pickup(pack_index);
+					}
+					object_delete(pack_index);
+					platform_log("Firefight: supply medkit restored player health");
+					consumed = TRUE;
+					break;
+				}
+			}
+		}
+		if (consumed)
+		{
+			firefight.supply_health_packs[index] = firefight.supply_health_packs[--firefight.supply_health_pack_count];
+			continue;
+		}
+		index++;
+	}
+}
+
+/* picks an offset supply-drop pad inside the perimeter so the emerald UNSC beacon
+stands cleanly beside the cyan central Zone Spire instead of overlapping it */
+static void firefight_pick_supply_drop_origin(
+	real_point3d const *anchor,
+	real_point3d *out_origin)
+{
+	short step;
+	short start_step = (short)((firefight.wave * 2) & 7);
+
+	*out_origin = *anchor;
+	if (!firefight.zone_locked)
+	{
+		if (coop_enemies_spread_position(anchor, (short)(1 + (firefight.wave & 3)), NULL, out_origin))
+			return;
+		return;
+	}
+	for (step = 0; step < 8; step++)
+	{
+		real angle = (real)((start_step + step) & 7) * (_pi * 2.0f / 8.0f);
+		real_point3d probe = *anchor;
+		real_point3d ground;
+
+		probe.x += (real)cos(angle) * 2.35f;
+		probe.y += (real)sin(angle) * 2.35f;
+		if (firefight_find_walkable_surface(&probe, &ground) != NONE &&
+			firefight_distance_sq(&ground, anchor) >= 2.25f)
+		{
+			*out_origin = ground;
+			return;
+		}
+	}
+	if (coop_enemies_spread_position(anchor, 5, NULL, out_origin))
+		return;
 }
 
 static void firefight_drop_wave_supplies(
-	void)
+	boolean clean_zone_hold)
 {
 	real_point3d players[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 	long units[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
@@ -2734,40 +3125,58 @@ static void firefight_drop_wave_supplies(
 
 	if (count <= 0)
 		return;
-	/* recharge every living player's shields */
+	/* recharge every living player's shields (and lightly mend health on a clean zone hold) */
 	for (index = 0; index < count; index++)
 	{
 		struct object_datum *unit = object_try_and_get_and_verify_type(units[index], _object_mask_unit);
 
 		if (unit)
+		{
 			unit->object.shield_vitality = 1.0f;
+			if (clean_zone_hold && unit->object.body_vitality < 1.0f)
+				unit->object.body_vitality = MIN(1.0f, unit->object.body_vitality + 0.25f);
+		}
 	}
-	/* drop a health pack and grenades at the fortress/zone (or near the first living player) */
+	/* drop a health pack, grenades and a bonus weapon every wave at a clearly marked
+	emerald UNSC Supply Beacon offset cleanly beside the zone spire */
 	{
-		real_point3d drop_origin = firefight.zone_locked ? firefight.zone_center : players[0];
+		real_point3d anchor = firefight.zone_locked ? firefight.zone_center : players[0];
+		real_point3d drop_origin;
+		long pack_obj;
 
-		firefight_add_fx_beam(&drop_origin, _firefight_fx_supply, 5500UL, 12.0f);
-		firefight_spawn_supply_item(firefight.health_pack_tag, &drop_origin, 1);
+		firefight_pick_supply_drop_origin(&anchor, &drop_origin);
+		firefight_add_fx_beam(&drop_origin, _firefight_fx_supply, 10000UL, 16.0f);
+		pack_obj = firefight_spawn_supply_item(firefight.health_pack_tag, &drop_origin, 0);
+		if (pack_obj != NONE)
+			firefight_track_health_pack(pack_obj);
 		if (firefight.grenade_tag_count > 0)
 		{
 			firefight_spawn_supply_item(
 				firefight.grenade_tags[firefight.wave % firefight.grenade_tag_count],
-				&drop_origin, 3);
+				&drop_origin, 2);
 		}
-		/* every 2nd wave, drop an overshield/camo or bonus weapon */
-		if (firefight.wave % 2 == 0)
+		if (firefight.weapon_tag_count > 0)
 		{
-			if (firefight.overshield_tag != NONE && (firefight.wave % 4 == 0 || firefight.camo_tag == NONE))
-				firefight_spawn_supply_item(firefight.overshield_tag, &drop_origin, 5);
-			else if (firefight.camo_tag != NONE)
-				firefight_spawn_supply_item(firefight.camo_tag, &drop_origin, 5);
-			if (firefight.weapon_tag_count > 0)
-			{
-				long wtag = firefight.weapon_tags[firefight_rand() % (unsigned long)firefight.weapon_tag_count];
+			long wtag = firefight.weapon_tags[firefight_rand() % (unsigned long)firefight.weapon_tag_count];
 
-				firefight_spawn_supply_item(wtag, &drop_origin, 7);
+			firefight_spawn_supply_item(wtag, &drop_origin, 4);
+		}
+		/* even waves or clean zone holds also drop an Overshield or Active Camo */
+		if ((firefight.wave % 2 == 0) || clean_zone_hold)
+		{
+			if (firefight.overshield_tag != NONE &&
+				(clean_zone_hold || firefight.wave % 4 == 0 || firefight.camo_tag == NONE))
+			{
+				firefight_spawn_supply_item(firefight.overshield_tag, &drop_origin, 6);
+			}
+			else if (firefight.camo_tag != NONE)
+			{
+				firefight_spawn_supply_item(firefight.camo_tag, &drop_origin, 6);
 			}
 		}
+		platform_log("Firefight: Supply Drop at (%.1f, %.1f, %.1f) (hp=%d weap=%d clean_hold=%d)",
+			drop_origin.x, drop_origin.y, drop_origin.z,
+			pack_obj != NONE ? 1 : 0, firefight.weapon_tag_count > 0 ? 1 : 0, (int)clean_zone_hold);
 	}
 }
 
@@ -2825,21 +3234,40 @@ static void firefight_start_wave(
 {
 	short players = firefight_total_players();
 	short total;
+	short kind = firefight_wave_kind_for(firefight.wave);
 	char message[160];
 
 	firefight.phase = _firefight_phase_wave;
+	firefight.wave_kind = kind;
+	firefight.wave_breach_ticks = 0;
 	total = (short)(6 + firefight.wave * 3 + (players - 1) * 3);
-	total = PIN(total, 6, 48);
+	if (kind == _firefight_wave_swarm)
+		total = (short)((total * 5) / 4);
+	else if (kind == _firefight_wave_strike)
+		total = (short)((total * 85) / 100);
+	total = PIN(total, 6, 52);
 	firefight.remaining_to_spawn = total;
 	firefight.max_active = (short)PIN(10 + players * 2, 10, 18);
+	firefight.spawn_interval_ticks = kind == _firefight_wave_swarm ?
+		FIREFIGHT_SWARM_SPAWN_INTERVAL_TICKS : FIREFIGHT_SPAWN_INTERVAL_TICKS;
 	firefight.last_remaining_announced = total + 1;
 	firefight.next_spawn_tick = game_time_get();
 	firefight.next_aggro_tick = game_time_get() + FIREFIGHT_AGGRO_INTERVAL_TICKS;
 	firefight.next_stuck_tick = game_time_get() + FIREFIGHT_STUCK_CHECK_TICKS;
 
-	if (firefight.wave % 5 == 0)
+	if (kind == _firefight_wave_boss)
 	{
-		snprintf(message, sizeof(message), "BOSS WAVE %d - %d enemies incoming! (Lives: %d)",
+		snprintf(message, sizeof(message), "BOSS WAVE %d - %d heavy hostiles incoming! (Lives: %d)",
+			(int)firefight.wave, (int)total, (int)firefight.lives);
+	}
+	else if (kind == _firefight_wave_swarm)
+	{
+		snprintf(message, sizeof(message), "SWARM WAVE %d - %d hostiles rushing! (Lives: %d)",
+			(int)firefight.wave, (int)total, (int)firefight.lives);
+	}
+	else if (kind == _firefight_wave_strike)
+	{
+		snprintf(message, sizeof(message), "STRIKE TEAM WAVE %d - %d elite hostiles! (Lives: %d)",
 			(int)firefight.wave, (int)total, (int)firefight.lives);
 	}
 	else
@@ -3300,21 +3728,21 @@ static void firefight_render_fx_beams(
 		if (fx->style == _firefight_fx_supply)
 		{
 			/* bright emerald-green UNSC Supply Drop Beacon */
-			radius = (1.35f + 0.15f * pulse) * fade;
-			w_out = 0.34f * fade;
-			w_in = 0.11f * fade;
-			outer_col.alpha = 0.26f * pulse * fade;
-			outer_col.red = 0.12f;
+			radius = (1.45f + 0.16f * pulse) * fade;
+			w_out = 0.42f * fade;
+			w_in = 0.15f * fade;
+			outer_col.alpha = 0.30f * pulse * fade;
+			outer_col.red = 0.10f;
 			outer_col.green = 1.0f;
-			outer_col.blue = 0.42f;
-			core_col.alpha = 0.48f * pulse * fade;
-			core_col.red = 0.65f;
+			outer_col.blue = 0.38f;
+			core_col.alpha = 0.56f * pulse * fade;
+			core_col.red = 0.72f;
 			core_col.green = 1.0f;
-			core_col.blue = 0.78f;
+			core_col.blue = 0.80f;
 			outline_col.alpha = 1.0f;
-			outline_col.red = 0.35f * fade;
+			outline_col.red = 0.30f * fade;
 			outline_col.green = 1.0f * fade;
-			outline_col.blue = 0.55f * fade;
+			outline_col.blue = 0.52f * fade;
 		}
 		else
 		{
@@ -3350,6 +3778,36 @@ static void firefight_render_fx_beams(
 			b1.y = base.y + (real)sin(a1) * radius;
 			b1.z = base.z + 0.12f;
 			render_debug_line(TRUE, &b0, &b1, &outline_col);
+			if (fx->style == _firefight_fx_supply)
+			{
+				real_point3d t0 = b0, t1 = b1;
+
+				t0.z += 0.42f * fade;
+				t1.z += 0.42f * fade;
+				render_debug_quadrilateral(TRUE, &b0, &b1, &t1, &t0, &outer_col);
+				render_debug_line(TRUE, &t0, &t1, &outline_col);
+			}
+		}
+
+		if (fx->has_ceiling)
+		{
+			real ceil_r = radius * 0.70f;
+
+			for (seg = 0; seg < FIREFIGHT_BEAM_RING_SEGMENTS; seg++)
+			{
+				real a0 = (real)seg * (_pi * 2.0f / (real)FIREFIGHT_BEAM_RING_SEGMENTS);
+				real a1 = (real)((seg + 1) % FIREFIGHT_BEAM_RING_SEGMENTS) *
+					(_pi * 2.0f / (real)FIREFIGHT_BEAM_RING_SEGMENTS);
+				real_point3d c0, c1;
+
+				c0.x = base.x + (real)cos(a0) * ceil_r;
+				c0.y = base.y + (real)sin(a0) * ceil_r;
+				c0.z = fx->top_z;
+				c1.x = base.x + (real)cos(a1) * ceil_r;
+				c1.y = base.y + (real)sin(a1) * ceil_r;
+				c1.z = fx->top_z;
+				render_debug_line(TRUE, &c0, &c1, &outline_col);
+			}
 		}
 
 		base.z += 0.12f;
@@ -3410,6 +3868,7 @@ static void firefight_update_zone_breach(
 		}
 		firefight.zone_breached = TRUE;
 		firefight.zone_breach_count = count;
+		firefight.wave_breach_ticks++;
 	}
 	else
 	{
@@ -3552,6 +4011,239 @@ void firefight_render_zone_visual(
 	}
 }
 
+static void firefight_draw_hud_row(
+	long font_index,
+	short left,
+	short top,
+	short width,
+	short line_height,
+	short row,
+	short justification,
+	char const *ascii,
+	real red,
+	real green,
+	real blue)
+{
+	real_argb_color color;
+	rectangle2d bounds;
+	wchar_t wide[140];
+	short pad = (short)(line_height / 2);
+
+	firefight_ascii_to_wide(ascii, wide, (short)NUMBEROF(wide));
+	bounds.x0 = (short)(left + pad);
+	bounds.x1 = (short)(left + width - pad);
+	bounds.y0 = (short)(top + row * line_height + line_height / 3);
+	bounds.y1 = (short)(bounds.y0 + line_height);
+	color.alpha = 1.0f;
+	color.red = red;
+	color.green = green;
+	color.blue = blue;
+	draw_string_set_draw_mode(font_index, NONE, justification, 0, &color);
+	rasterizer_draw_unicode_string(&bounds, NULL, NULL, 0, wide);
+}
+
+void firefight_draw_hud(
+	short local_player_index)
+{
+	long font_index = hud_get_font_index();
+	rectangle2d window;
+	struct font_header *font;
+	short line_height;
+	short window_width;
+	short window_height;
+	long now;
+
+	if (!firefight.active || local_player_index != local_player_get_next(NONE) || font_index == NONE ||
+		ui_widgets_active() || cinematic_in_progress() || (hud_scripted_globals && !hud_scripted_globals->show_hud))
+	{
+		return;
+	}
+	window = render.camera.window_bounds;
+	offset_rectangle2d(&window, -render.camera.viewport_bounds.x0, -render.camera.viewport_bounds.y0);
+	window_width = (short)(window.x1 - window.x0);
+	window_height = (short)(window.y1 - window.y0);
+	font = font_definition_get(font_index);
+	line_height = font ? (short)(font->ascending_height + font->descending_height + font->leading_height) : 0;
+	if (line_height <= 0 || window_width <= 0 || window_height <= 0)
+		return;
+	now = game_time_get();
+
+	if (firefight.phase == _firefight_phase_game_over)
+	{
+		short rows = firefight.total_zone_bonus > 0 ? 8 : 7;
+		short width = (short)(22 * line_height);
+		real unscaled_h = (real)(rows * line_height + (line_height * 2) / 3);
+		real scale = 0.62f;
+		short box_w;
+		short box_h;
+		short left;
+		short top;
+		short row = 0;
+		long ticks_left = firefight.phase_end_tick - now;
+		long secs_left = ticks_left > 0 ? (ticks_left + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND : 0;
+		boolean to_lobby = global_network_game_server_get() != NULL;
+		rectangle2d box;
+		rectangle2d accent;
+		char line[128];
+
+		if ((real)width * scale > (real)window_width * 0.72f)
+			scale = ((real)window_width * 0.72f) / (real)width;
+		if (unscaled_h * scale > (real)window_height * 0.68f)
+			scale = ((real)window_height * 0.68f) / unscaled_h;
+		box_w = (short)((real)width * scale);
+		box_h = (short)(unscaled_h * scale);
+		left = (short)(window.x0 + (window_width - box_w) / 2);
+		top = (short)(window.y0 + (window_height - box_h) / 2);
+
+		box.x0 = left;
+		box.y0 = top;
+		box.x1 = (short)(left + box_w);
+		box.y1 = (short)(top + box_h);
+		draw_quad(&box, 0xD8081422);
+
+		accent = box;
+		accent.y1 = (short)(box.y0 + 3);
+		draw_quad(&accent, 0xEE38C8FF);
+		accent = box;
+		accent.y0 = (short)(box.y1 - 3);
+		draw_quad(&accent, 0xEE38C8FF);
+
+		rasterizer_text_set_scale(scale, (real)left, (real)top);
+		firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
+			"FIREFIGHT OVER", 1.0f, 0.42f, 0.30f);
+
+		snprintf(line, sizeof(line), "%s  -  %s", firefight_mode_label(),
+			firefight.map_key[0] ? firefight.map_key : "campaign");
+		firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
+			line, 0.50f, 0.88f, 1.0f);
+
+		snprintf(line, sizeof(line), "Wave Reached: %d%s",
+			(int)firefight.wave, firefight.new_wave_record ? "  [NEW RECORD!]" : "");
+		firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
+			line, firefight.new_wave_record ? 1.0f : 0.95f,
+			firefight.new_wave_record ? 0.88f : 0.95f,
+			firefight.new_wave_record ? 0.30f : 0.95f);
+
+		snprintf(line, sizeof(line), "Enemies Eliminated: %ld", firefight.kills);
+		firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
+			line, 0.90f, 0.94f, 0.98f);
+
+		snprintf(line, sizeof(line), "Final Score: %ld%s",
+			firefight.score, firefight.new_score_record ? "  [NEW RECORD!]" : "");
+		firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
+			line, firefight.new_score_record ? 1.0f : 0.95f,
+			firefight.new_score_record ? 0.88f : 0.95f,
+			firefight.new_score_record ? 0.30f : 0.95f);
+
+		if (firefight.total_zone_bonus > 0)
+		{
+			snprintf(line, sizeof(line), "Zone Hold Bonus: +%ld", firefight.total_zone_bonus);
+			firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
+				line, 0.45f, 1.0f, 0.65f);
+		}
+
+		snprintf(line, sizeof(line), "Map Best: Wave %d  |  Score %ld",
+			(int)firefight.map_best_wave, firefight.map_best_score);
+		firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
+			line, 0.62f, 0.82f, 0.96f);
+
+		snprintf(line, sizeof(line), "Returning to %s in %lds...",
+			to_lobby ? "Lobby" : "Main Menu", secs_left);
+		firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
+			line, 0.80f, 0.92f, 1.0f);
+
+		rasterizer_text_set_scale(1.0f, 0.0f, 0.0f);
+		return;
+	}
+
+	/* active play: compact top-center status strip */
+	{
+		short width = (short)(28 * line_height);
+		real unscaled_h = (real)(line_height + (line_height * 2) / 3);
+		real scale = 0.50f;
+		short box_w;
+		short box_h;
+		short left;
+		short top;
+		rectangle2d box;
+		char line[128];
+
+		if ((real)width * scale > (real)window_width * 0.62f)
+			scale = ((real)window_width * 0.62f) / (real)width;
+		if (unscaled_h * scale > (real)window_height * 0.08f)
+			scale = ((real)window_height * 0.08f) / unscaled_h;
+		box_w = (short)((real)width * scale);
+		box_h = (short)(unscaled_h * scale);
+		left = (short)(window.x0 + (window_width - box_w) / 2);
+		top = (short)(window.y0 + window_height / 36);
+
+		if (firefight.phase == _firefight_phase_prep)
+		{
+			long secs = firefight.phase_end_tick > now ?
+				(firefight.phase_end_tick - now + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND : 0;
+
+			if (firefight.map_best_wave > 0)
+			{
+				snprintf(line, sizeof(line), "PREP: %lds  |  LIVES: %d  |  BEST: W%d (%ld)",
+					secs, (int)firefight.lives, (int)firefight.map_best_wave, firefight.map_best_score);
+			}
+			else
+			{
+				snprintf(line, sizeof(line), "PREP: %lds  |  LIVES: %d  |  %s",
+					secs, (int)firefight.lives, firefight_mode_label());
+			}
+		}
+		else if (firefight.phase == _firefight_phase_intermission)
+		{
+			long secs = firefight.phase_end_tick > now ?
+				(firefight.phase_end_tick - now + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND : 0;
+
+			snprintf(line, sizeof(line), "WAVE %d CLEAR  |  NEXT: %lds  |  LIVES: %d  |  SCORE: %ld",
+				(int)firefight.wave, secs, (int)firefight.lives, firefight.score);
+		}
+		else
+		{
+			short left_count = (short)(firefight.remaining_to_spawn +
+				firefight_pending_unmaterialized() + firefight.enemy_count);
+			char const *tag = firefight.wave_kind == _firefight_wave_boss ? " [BOSS]" :
+				firefight.wave_kind == _firefight_wave_swarm ? " [SWARM]" :
+				firefight.wave_kind == _firefight_wave_strike ? " [STRIKE]" : "";
+
+			snprintf(line, sizeof(line), "WAVE %d%s  |  LEFT: %d  |  LIVES: %d  |  SCORE: %ld",
+				(int)firefight.wave, tag, (int)left_count, (int)firefight.lives, firefight.score);
+		}
+
+		box.x0 = left;
+		box.y0 = top;
+		box.x1 = (short)(left + box_w);
+		box.y1 = (short)(top + box_h);
+		draw_quad(&box, 0x90081422);
+		rasterizer_text_set_scale(scale, (real)left, (real)top);
+		firefight_draw_hud_row(font_index, left, top, width, line_height, 0, 2,
+			line, 0.72f, 0.94f, 1.0f);
+		rasterizer_text_set_scale(1.0f, 0.0f, 0.0f);
+
+		if (firefight.zone_breached)
+		{
+			short alert_top = (short)(box.y1 + 3);
+			rectangle2d alert_box;
+
+			alert_box.x0 = left;
+			alert_box.y0 = alert_top;
+			alert_box.x1 = (short)(left + box_w);
+			alert_box.y1 = (short)(alert_top + box_h);
+			draw_quad(&alert_box, 0xB8581408);
+			snprintf(line, sizeof(line), "PERIMETER BREACHED (%d %s IN ZONE!)",
+				(int)firefight.zone_breach_count,
+				firefight.zone_breach_count == 1 ? "HOSTILE" : "HOSTILES");
+			rasterizer_text_set_scale(scale, (real)left, (real)alert_top);
+			firefight_draw_hud_row(font_index, left, alert_top, width, line_height, 0, 2,
+				line, 1.0f, 0.76f, 0.32f);
+			rasterizer_text_set_scale(1.0f, 0.0f, 0.0f);
+		}
+	}
+}
+
 void firefight_initialize_for_new_map(
 	void)
 {
@@ -3628,14 +4320,29 @@ void firefight_initialize_for_new_map(
 	firefight.rng ^= (unsigned long)game_difficulty_level_get() * 2654435761UL ^
 		(unsigned long)firefight.spawn_point_count * 40503UL ^ (unsigned long)total_variants * 1337UL;
 	firefight_pick_start_arena();
+	firefight_load_map_records();
 
-	platform_log("Firefight: active mode=%s (%d variants: T0=%d T1=%d T2=%d T3=%d; %d ally variants, ally_enc=%ld; %d spawn spots; %d weapons)",
-		firefight_mode_label(),
-		(int)total_variants,
-		(int)firefight.tiers[0].count, (int)firefight.tiers[1].count,
-		(int)firefight.tiers[2].count, (int)firefight.tiers[3].count,
-		(int)firefight.ally_variant_count, (long)firefight.ally_encounter_index,
-		(int)firefight.spawn_point_count, (int)firefight.weapon_tag_count);
+	{
+		struct equipment_definition *hp_def = firefight.health_pack_tag != NONE ?
+			equipment_definition_get(firefight.health_pack_tag) : NULL;
+
+		platform_log("Firefight: active mode=%s map=%s best=W%d/%ld (%d variants: T0=%d T1=%d T2=%d T3=%d; %d ally variants, ally_enc=%ld; %d spawn spots; hp=0x%lx(pt=%.2f) os=0x%lx camo=0x%lx gren=%d weap=%d)",
+			firefight_mode_label(),
+			firefight.map_key,
+			(int)firefight.map_best_wave,
+			firefight.map_best_score,
+			(int)total_variants,
+			(int)firefight.tiers[0].count, (int)firefight.tiers[1].count,
+			(int)firefight.tiers[2].count, (int)firefight.tiers[3].count,
+			(int)firefight.ally_variant_count, (long)firefight.ally_encounter_index,
+			(int)firefight.spawn_point_count,
+			(unsigned long)firefight.health_pack_tag,
+			hp_def ? hp_def->equipment.powerup_time : -1.0f,
+			(unsigned long)firefight.overshield_tag,
+			(unsigned long)firefight.camo_tag,
+			(int)firefight.grenade_tag_count,
+			(int)firefight.weapon_tag_count);
+	}
 	{
 		char message[160];
 
@@ -3715,7 +4422,27 @@ void firefight_update(
 		firefight.starting_gear_checked = TRUE;
 	}
 
+	if (firefight.phase == _firefight_phase_game_over)
+	{
+		if (now >= firefight.phase_end_tick && !firefight.game_over_exited)
+		{
+			firefight.game_over_exited = TRUE;
+			if (global_network_game_server_get() != NULL)
+			{
+				platform_log("Firefight: returning network game to lobby");
+				network_game_server_port_cooperative_won(NULL);
+			}
+			else
+			{
+				platform_log("Firefight: returning solo game to main menu");
+				main_menu_load();
+			}
+		}
+		return;
+	}
+
 	firefight_track_player_deaths();
+	firefight_check_supply_health_packs();
 	firefight_prune_allies();
 	firefight_prune_enemies();
 	firefight_update_spawn_beams(now);
@@ -3791,7 +4518,8 @@ void firefight_update(
 		{
 			if (firefight_spawn_one_enemy())
 				firefight.remaining_to_spawn--;
-			firefight.next_spawn_tick = now + FIREFIGHT_SPAWN_INTERVAL_TICKS;
+			firefight.next_spawn_tick = now + (firefight.spawn_interval_ticks > 0 ?
+				firefight.spawn_interval_ticks : FIREFIGHT_SPAWN_INTERVAL_TICKS);
 		}
 
 		/* keep enemies aggressively hunting the players */
@@ -3814,12 +4542,17 @@ void firefight_update(
 		{
 			char message[160];
 			long intermission_ticks = FIREFIGHT_INTERMISSION_TICKS;
+			boolean clean_hold = firefight.zone_locked &&
+				firefight.wave_breach_ticks < FIREFIGHT_CLEAN_ZONE_MAX_BREACH_TICKS;
+			long zone_bonus = clean_hold ? (long)firefight.wave * 250L : 0L;
 			boolean relocated = FALSE;
 
 			firefight_clear_navpoints();
 			firefight.zone_breached = FALSE;
 			firefight.zone_breach_count = 0;
-			firefight.score += (long)firefight.wave * 500L;
+			firefight.score += (long)firefight.wave * 500L + zone_bonus;
+			firefight.total_zone_bonus += zone_bonus;
+			firefight_update_and_save_records(TRUE);
 			if (firefight.lives < FIREFIGHT_MAX_LIVES)
 				firefight.lives++;
 
@@ -3833,7 +4566,7 @@ void firefight_update(
 				intermission_ticks = FIREFIGHT_ZONE_RELOCATE_TICKS;
 			}
 
-			firefight_drop_wave_supplies();
+			firefight_drop_wave_supplies(clean_hold);
 			/* bring back any dead co-op teammates and reinforce fallen Marines between waves */
 			players_respawn_at_checkpoint();
 			firefight_ensure_players_armed();
@@ -3842,9 +4575,24 @@ void firefight_update(
 			firefight_play_cue(_firefight_cue_wave_clear);
 			if (relocated)
 			{
+				if (zone_bonus > 0)
+				{
+					snprintf(message, sizeof(message),
+						"WAVE %d CLEAR! ZONE HELD +%ld! NEW DEFEND ZONE - Wave %d in 16s",
+						(int)firefight.wave, zone_bonus, (int)(firefight.wave + 1));
+				}
+				else
+				{
+					snprintf(message, sizeof(message),
+						"WAVE %d CLEAR! NEW DEFEND ZONE marked! Relocate - Wave %d in 16s",
+						(int)firefight.wave, (int)(firefight.wave + 1));
+				}
+			}
+			else if (zone_bonus > 0)
+			{
 				snprintf(message, sizeof(message),
-					"WAVE %d CLEAR! NEW DEFEND ZONE marked! Relocate - Wave %d in 16s",
-					(int)firefight.wave, (int)(firefight.wave + 1));
+					"WAVE %d CLEAR! ZONE HELD +%ld! Score: %ld | +1 Life (%d) - Next in 10s",
+					(int)firefight.wave, zone_bonus, firefight.score, (int)firefight.lives);
 			}
 			else
 			{
@@ -3875,10 +4623,14 @@ boolean firefight_handle_team_wipe(
 	void)
 {
 	char message[160];
-	long prep_ticks;
 
 	if (!firefight.active)
 		return FALSE;
+	if (firefight.phase == _firefight_phase_game_over)
+	{
+		players_respawn_at_checkpoint();
+		return TRUE;
+	}
 
 	if (firefight.lives > 0)
 	{
@@ -3893,7 +4645,8 @@ boolean firefight_handle_team_wipe(
 		return TRUE;
 	}
 
-	/* out of lives: clean game over and restart at Wave 1 in a fresh arena */
+	/* out of lives: enter Game Over summary phase, save highscores, then return
+	cleanly to Multiplayer Lobby (co-op host) or Main Menu (solo) */
 	firefight_clear_navpoints();
 	firefight_clear_zone_marker();
 	firefight.zone_locked = FALSE;
@@ -3902,39 +4655,23 @@ boolean firefight_handle_team_wipe(
 	firefight.beam_count = 0;
 	firefight.fx_beam_count = 0;
 	firefight.ally_count = 0;
+	firefight.supply_health_pack_count = 0;
 	firefight.remaining_to_spawn = 0;
-	snprintf(message, sizeof(message),
-		"FIREFIGHT OVER - Reached Wave %d | Kills: %ld | Score: %ld - Restarting!",
-		(int)firefight.wave, firefight.kills, firefight.score);
-	firefight_announce(message);
+	firefight_update_and_save_records(FALSE);
 
-	firefight.wave = 1;
-	firefight.kills = 0;
-	firefight.score = 0;
-	firefight.lives = (short)PIN(5 + (firefight_total_players() - 1) * 2, 5, FIREFIGHT_MAX_LIVES);
-	firefight.phase = _firefight_phase_prep;
-	prep_ticks = firefight.mode == _firefight_mode_zone ? FIREFIGHT_ZONE_PREP_TICKS :
-		firefight.mode == _firefight_mode_fortress ? FIREFIGHT_FORTRESS_PREP_TICKS :
-		FIREFIGHT_RESTART_PREP_TICKS;
-	firefight.phase_end_tick = game_time_get() + prep_ticks;
-	firefight.last_countdown_second = 99;
-
-	firefight_pick_start_arena();
+	/* keep players upright in VR while viewing the Game Over summary card */
 	players_respawn_at_checkpoint();
-	firefight_ensure_players_armed();
-	if (firefight.mode == _firefight_mode_zone)
-		firefight_pick_defend_zone(FALSE);
-	if (firefight.has_arena_start)
-	{
-		firefight_teleport_players_to(
-			&firefight.arena_start,
-			firefight.zone_locked ? &firefight.zone_center : NULL);
-	}
-	else if (firefight.zone_locked)
-	{
-		firefight_orient_players_toward(&firefight.zone_center);
-	}
-	firefight_reinforce_allies(TRUE);
-	firefight_update_ally_rally_points(TRUE);
+	firefight.phase = _firefight_phase_game_over;
+	firefight.phase_end_tick = game_time_get() + FIREFIGHT_GAME_OVER_TICKS;
+	firefight.game_over_exited = FALSE;
+	firefight_play_cue(_firefight_cue_breach);
+
+	snprintf(message, sizeof(message),
+		"FIREFIGHT OVER! Wave %d | Kills: %ld | Score: %ld%s",
+		(int)firefight.wave,
+		firefight.kills,
+		firefight.score,
+		(firefight.new_wave_record || firefight.new_score_record) ? " [NEW RECORD!]" : "");
+	firefight_announce(message);
 	return TRUE;
 }

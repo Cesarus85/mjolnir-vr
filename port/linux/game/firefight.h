@@ -48,6 +48,8 @@ action_uncover.c) */
 boolean firefight_ally_holds_position(long actor_index);
 /* draws the 3D perimeter ring, beacon and enemy spawn beams (render.c) */
 void firefight_render_zone_visual(void);
+/* draws the compact HUD status strip and Game Over summary card (hud.c) */
+void firefight_draw_hud(short local_player_index);
 /* set up wave pools, spawn points and initial prep phase on map load */
 void firefight_initialize_for_new_map(void);
 /* release state when leaving a map */
