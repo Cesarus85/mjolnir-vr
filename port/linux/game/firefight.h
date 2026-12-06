@@ -35,8 +35,15 @@ boolean firefight_active(void);
 (enemies only, never allied Marines) */
 boolean firefight_actor_charges(long actor_index);
 /* if actor_index is an allied Firefight Marine, fills its desired rally/guard
-point and arrival radius and returns TRUE (action_guard.c, action_fight.c) */
-boolean firefight_ally_guard_point(long actor_index, real_point3d *out_point, real *out_radius);
+point, walkable navmesh surface_index and arrival radius and returns TRUE
+(action_alert.c, action_guard.c, action_fight.c) */
+boolean firefight_ally_guard_point(
+	long actor_index,
+	real_point3d *out_point,
+	long *out_surface_index,
+	real *out_radius);
+/* draws the 3D perimeter ring and beacon for Fortress / Defend Zone (render.c) */
+void firefight_render_zone_visual(void);
 /* set up wave pools, spawn points and initial prep phase on map load */
 void firefight_initialize_for_new_map(void);
 /* release state when leaving a map */

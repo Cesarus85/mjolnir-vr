@@ -795,18 +795,32 @@ action_guard_control(
 	if (actor->meta.timeslice && !actor->meta.swarm)
 	{
 		boolean path_succeeded = FALSE;
+		real_point3d rally_point;
+		long rally_surface;
+		real rally_radius;
 
-		/* port: Firefight allied Marines actively follow players or hold the fortress */
-		if (firefight_ally_guard_point(
-			actor_index,
-			&state_data->guard_point.position,
-			&state_data->guard_point.radius))
+		/* port: Firefight allied Marines actively follow players or hold the fortress
+		with a resolved walkable navmesh surface without altering guard_location_type */
+		if (firefight_ally_guard_point(actor_index, &rally_point, &rally_surface, &rally_radius))
 		{
-			state_data->guard_location_type = 2;
-			state_data->guard_point.surface_index = NONE;
-		}
+			real distance_squared = distance_squared3d(
+				&actor->input.position.body_position,
+				&rally_point);
 
-		switch (state_data->guard_location_type)
+			actor->orders.move.stationary_crouch = FALSE;
+			actor->orders.move.moving_crouch = FALSE;
+			if (distance_squared < rally_radius * rally_radius)
+			{
+				actor_move_halt(actor_index);
+			}
+			else
+			{
+				actor->orders.move.override_movement_type = _actor_movement_type_combat;
+				actor_move_to_point(actor_index, &rally_point, rally_surface, NONE);
+			}
+			path_succeeded = distance_squared < 9.f;
+		}
+		else switch (state_data->guard_location_type)
 		{
 		case 0:
 		case 1:

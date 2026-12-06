@@ -56,6 +56,7 @@ symbols in this file:
 #include "scenario/scenario_definitions.h"
 #include "units/unit_definitions.h"
 #include "units/units.h"
+#include "firefight.h" /* port: port/linux/game/firefight.c */
 
 /* ---------- constants */
 
@@ -151,6 +152,23 @@ void action_alert_control(
 	{
 		actor->orders.move.stationary_crouch = TRUE;
 		actor->orders.move.moving_crouch = TRUE;
+	}
+	/* port: Firefight allied Marines jog upright at combat speed to keep up with players */
+	{
+		real_point3d rally_point;
+		long rally_surface;
+		real rally_radius;
+
+		if (firefight_ally_guard_point(actor_index, &rally_point, &rally_surface, &rally_radius))
+		{
+			actor->orders.move.stationary_crouch = FALSE;
+			actor->orders.move.moving_crouch = FALSE;
+			if (distance_squared3d(&actor->input.position.body_position, &rally_point) >
+				rally_radius * rally_radius)
+			{
+				actor->orders.move.override_movement_type = _actor_movement_type_combat;
+			}
+		}
 	}
 
 	return;
@@ -410,6 +428,26 @@ boolean action_alert_perform(
 {
 	struct actor_datum *actor = actor_get(actor_index);
 	struct alert_state_data *state_data = &actor->state.action_data.alert;
+
+	/* port: Firefight allied Marines follow players or march to the fortress/zone
+	while alert outside combat, using a resolved walkable navmesh surface */
+	if (actor->meta.timeslice && !actor->meta.swarm && !actor->input.vehicle_passenger)
+	{
+		real_point3d rally_point;
+		long rally_surface;
+		real rally_radius;
+
+		if (firefight_ally_guard_point(actor_index, &rally_point, &rally_surface, &rally_radius))
+		{
+			real dist_sq = distance_squared3d(&actor->input.position.body_position, &rally_point);
+
+			if (dist_sq > rally_radius * rally_radius)
+				actor_move_to_point(actor_index, &rally_point, rally_surface, NONE);
+			else
+				actor_move_halt(actor_index);
+			return FALSE;
+		}
+	}
 
 	if (state_data->move_position_order != _move_position_order_none &&
 		state_data->pending_move_position_index == NONE)

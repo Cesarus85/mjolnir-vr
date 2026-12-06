@@ -33,6 +33,7 @@ Design constraints:
 #include "ai/ai_scenario_definitions.h"
 #include "ai/ai_script.h"
 #include "ai/encounters.h"
+#include "ai/path.h"
 #include "ai/props.h"
 #include "cutscene/cinematics.h"
 #include "game/game.h"
@@ -47,11 +48,15 @@ Design constraints:
 #include "networking/network_game_globals.h"
 #include "networking/network_game_manager.h"
 #include "objects/objects.h"
+#include "physics/collision_bsp.h"
 #include "physics/collisions.h"
+#include "render/render_debug.h"
+#include "render/render_debug_geometry.h"
 #include "scenario/scenario.h"
 #include "scenario/scenario_definitions.h"
 #include "structures/structure_bsp_definitions.h"
 #include "tag_files/tag_files.h"
+#include "units/bipeds.h"
 #include "units/units.h"
 
 #include "coop_enemies.h"
@@ -63,11 +68,12 @@ Design constraints:
 #include <stdio.h>
 #include <string.h>
 
-/* port_config.c / platform_log */
+/* port_config.c / platform_log / system_milliseconds */
 int config_boolean(char const *name);
 long config_integer(char const *name);
 char const *config_string(char const *name);
 void platform_log(char const *format, ...);
+unsigned long system_milliseconds(void);
 /* distributed netcode client check (network_distributed.h) */
 boolean network_game_distributed_client(void);
 /* players.c */
@@ -100,6 +106,8 @@ enum
 	FIREFIGHT_STUCK_LIMIT_CHECKS = 5,
 	FIREFIGHT_NAVPOINT_THRESHOLD = 3,
 	FIREFIGHT_ZONE_RELOCATE_WAVES = 3,
+	FIREFIGHT_ZONE_RING_SEGMENTS = 32,
+	FIREFIGHT_PATHFINDING_WALKABLE_BIT = 6,
 
 	/* HUD waypoint arrow indices (stock hud_globals->waypoint.arrows) */
 	FIREFIGHT_NAV_ENEMY_ICON = 1,    /* default_red */
@@ -118,18 +126,25 @@ enum
 	_firefight_phase_intermission,
 };
 
-#define FIREFIGHT_MIN_SPAWN_DISTANCE 15.0f
-#define FIREFIGHT_MIN_PLAYER_DISTANCE 14.0f
-#define FIREFIGHT_IDEAL_MIN_DISTANCE 18.0f
-#define FIREFIGHT_IDEAL_MAX_DISTANCE 36.0f
-#define FIREFIGHT_MAX_SPAWN_DISTANCE 48.0f
-#define FIREFIGHT_ZONE_MIN_SPAWN_DISTANCE 18.0f
-#define FIREFIGHT_ZONE_IDEAL_MIN_DISTANCE 22.0f
-#define FIREFIGHT_ZONE_IDEAL_MAX_DISTANCE 42.0f
-#define FIREFIGHT_ZONE_MAX_SPAWN_DISTANCE 54.0f
-#define FIREFIGHT_ALLY_GUARD_RADIUS 2.2f
+/* Halo world scale: 1 wu ~= 3.05 m (Spartan sprint ~= 2.25 wu/s) */
+#define FIREFIGHT_ZONE_RADIUS 4.2f
+#define FIREFIGHT_MIN_SPAWN_DISTANCE 11.0f
+#define FIREFIGHT_MIN_PLAYER_DISTANCE 10.0f
+#define FIREFIGHT_IDEAL_MIN_DISTANCE 14.0f
+#define FIREFIGHT_IDEAL_MAX_DISTANCE 25.0f
+#define FIREFIGHT_MAX_SPAWN_DISTANCE 36.0f
+#define FIREFIGHT_ZONE_MIN_SPAWN_DISTANCE 12.0f
+#define FIREFIGHT_ZONE_IDEAL_MIN_DISTANCE 15.0f
+#define FIREFIGHT_ZONE_IDEAL_MAX_DISTANCE 26.0f
+#define FIREFIGHT_ZONE_MAX_SPAWN_DISTANCE 38.0f
+#define FIREFIGHT_DEFEND_ZONE_MIN_DIST 8.0f
+#define FIREFIGHT_DEFEND_ZONE_IDEAL_DIST 12.5f
+#define FIREFIGHT_DEFEND_ZONE_MAX_DIST 18.0f
+#define FIREFIGHT_DEFEND_ZONE_MAX_DZ 3.0f
+#define FIREFIGHT_DEFEND_ZONE_MAX_PATH 28.0f
+#define FIREFIGHT_ALLY_GUARD_RADIUS 2.0f
 #define FIREFIGHT_STUCK_MOVE_EPSILON 0.45f
-#define FIREFIGHT_STUCK_PLAYER_DISTANCE 22.0f
+#define FIREFIGHT_STUCK_PLAYER_DISTANCE 18.0f
 #define FIREFIGHT_LOS_FLAGS (FLAG(_collision_test_structure_bit) | FLAG(_collision_test_objects_bit) | \
 	_collision_test_objects_sight_blocking_flags | FLAG(_collision_test_front_facing_surfaces_bit) | \
 	FLAG(_collision_test_back_facing_surfaces_bit))
@@ -139,6 +154,7 @@ enum
 struct firefight_spawn_point
 {
 	real_point3d position;
+	long surface_index;
 	short bsp_index;
 	word pad;
 };
@@ -159,6 +175,8 @@ struct firefight_ally
 	long unit_index;
 	real_point3d rally_point;
 	real_point3d rally_anchor;
+	real_point3d spawn_position;
+	long rally_surface_index;
 	boolean rally_valid;
 };
 
@@ -167,6 +185,9 @@ struct firefight_variant_pool
 	long variants[FIREFIGHT_MAX_VARIANTS_PER_TIER];
 	short count;
 };
+
+/* keep the 82 KB A* workspace in static BSS rather than on a worker stack */
+static struct path_state firefight_path_workspace;
 
 static struct
 {
@@ -179,12 +200,21 @@ static struct
 	long next_aggro_tick;
 	long next_rally_tick;
 	long next_stuck_tick;
+	long next_ally_log_tick;
 
-	/* fortress / defend-zone objective anchor */
+	/* chosen arena start hub (varies each match across active BSP) */
+	boolean has_arena_start;
+	real_point3d arena_start;
+	long arena_start_surface;
+
+	/* fortress / defend-zone objective anchor & 3D ring geometry */
 	boolean zone_locked;
 	real_point3d zone_center;
+	long zone_surface_index;
 	short zone_flag_index;
 	long zone_beacon_object;
+	real_point3d zone_ring[FIREFIGHT_ZONE_RING_SEGMENTS];
+	boolean zone_ring_valid;
 
 	/* wave & score state */
 	short wave;
@@ -320,6 +350,141 @@ static short firefight_total_players(
 			count++;
 	}
 	return MAX(count, 1);
+}
+
+/* ---------- navmesh & A* reachability helpers */
+
+static boolean firefight_surface_is_walkable(
+	struct structure_bsp const *structure,
+	long surface_index)
+{
+	byte const *surfaces;
+
+	if (!structure || !VALID_INDEX(surface_index, structure->pathfinding_surfaces.count))
+		return FALSE;
+	surfaces = (byte const *)structure->pathfinding_surfaces.address;
+	return surfaces != NULL && TEST_FLAG(surfaces[surface_index], FIREFIGHT_PATHFINDING_WALKABLE_BIT);
+}
+
+static long firefight_find_walkable_surface(
+	real_point3d const *point,
+	real_point3d *out_ground)
+{
+	struct structure_bsp const *structure = global_structure_bsp_get();
+	struct collision_bsp *bsp = global_collision_bsp_get();
+	real_point3d origin;
+	real_vector3d down;
+	struct collision_bsp_test_vector_result result;
+
+	if (!structure || !bsp || !point)
+		return NONE;
+	origin = *point;
+	origin.z += 0.85f;
+	down.i = 0.0f;
+	down.j = 0.0f;
+	down.k = -3.5f;
+	if (!collision_bsp_test_vector(
+		FLAG(_collision_test_front_facing_surfaces_bit),
+		bsp,
+		0,
+		NULL,
+		&origin,
+		&down,
+		REAL_MAX,
+		&result))
+	{
+		return NONE;
+	}
+	if (!firefight_surface_is_walkable(structure, result.surface_index))
+		return NONE;
+	if (out_ground)
+		point_from_line3d(&origin, &down, result.t, out_ground);
+	return result.surface_index;
+}
+
+static long firefight_find_nearby_walkable_surface(
+	real_point3d const *point,
+	real_point3d *out_ground)
+{
+	long surface;
+	short ring, step;
+
+	surface = firefight_find_walkable_surface(point, out_ground);
+	if (surface != NONE)
+		return surface;
+	for (ring = 0; ring < 2; ring++)
+	{
+		real radius = ring == 0 ? 1.2f : 2.4f;
+
+		for (step = 0; step < 8; step++)
+		{
+			real angle = (real)step * (_pi * 2.0f / 8.0f);
+			real_point3d probe = *point;
+
+			probe.x += (real)cos(angle) * radius;
+			probe.y += (real)sin(angle) * radius;
+			surface = firefight_find_walkable_surface(&probe, out_ground);
+			if (surface != NONE)
+				return surface;
+		}
+	}
+	return NONE;
+}
+
+static boolean firefight_path_reachable(
+	real_point3d const *from,
+	long from_surface,
+	real_point3d const *to,
+	long to_surface,
+	real max_path_distance)
+{
+	struct structure_bsp const *structure = global_structure_bsp_get();
+	struct path_input input;
+
+	if (!from || !to ||
+		!firefight_surface_is_walkable(structure, from_surface) ||
+		!firefight_surface_is_walkable(structure, to_surface))
+	{
+		return FALSE;
+	}
+	path_input_new(&input, 0.35f, FALSE, NONE);
+	path_input_set_start(&input, from, from_surface);
+	if (max_path_distance > 0.0f)
+		path_input_set_search_bounds(&input, max_path_distance);
+	path_state_new(&input, &firefight_path_workspace, NULL);
+	path_state_destination(&firefight_path_workspace, to, to_surface, 1.5f);
+	return path_state_find(&firefight_path_workspace);
+}
+
+static boolean firefight_point_in_bsp_switch(
+	real_point3d const *position)
+{
+	struct firefight_bsp_switch_volume
+	{
+		short trigger_volume_index;
+		short source_structure_bsp_index;
+		short destination_structure_bsp_index;
+		short cutscene_flag_index;
+	};
+	struct scenario *scenario = global_scenario_get();
+	long index;
+
+	if (!scenario || !position)
+		return FALSE;
+	for (index = 0; index < scenario->bsp_switch_trigger_volumes.count; index++)
+	{
+		struct firefight_bsp_switch_volume *vol = TAG_BLOCK_GET_ELEMENT(
+			&scenario->bsp_switch_trigger_volumes,
+			index,
+			struct firefight_bsp_switch_volume);
+
+		if (vol && vol->source_structure_bsp_index == global_structure_bsp_index &&
+			scenario_trigger_volume_test_point(vol->trigger_volume_index, position))
+		{
+			return TRUE;
+		}
+	}
+	return FALSE;
 }
 
 /* ---------- tag & scenario discovery (generic across all campaign maps) */
@@ -504,6 +669,7 @@ static void firefight_add_spawn_point(
 		}
 	}
 	firefight.spawn_points[firefight.spawn_point_count].position = *position;
+	firefight.spawn_points[firefight.spawn_point_count].surface_index = NONE;
 	firefight.spawn_points[firefight.spawn_point_count].bsp_index = bsp_index;
 	firefight.spawn_point_count++;
 }
@@ -655,6 +821,41 @@ static void firefight_discover_encounters_and_spawns(
 		firefight.ally_encounter_index = braindead_ally_encounter;
 	if (firefight.ally_encounter_index == firefight.encounter_index)
 		firefight.ally_encounter_index = NONE;
+
+	/* also include the scenario's own player starting locations as candidate hubs */
+	for (enc_index = 0; enc_index < scenario->players.count; enc_index++)
+	{
+		struct player_starting_location *psl = TAG_BLOCK_GET_ELEMENT(
+			&scenario->players, enc_index, struct player_starting_location);
+
+		if (psl)
+			firefight_add_spawn_point(&psl->position, psl->structure_bsp_reference_index);
+	}
+
+	/* snap every active-BSP spawn point onto a real walkable navmesh surface */
+	{
+		short sp_index;
+		short walkable_count = 0;
+
+		for (sp_index = 0; sp_index < firefight.spawn_point_count; sp_index++)
+		{
+			struct firefight_spawn_point *sp = &firefight.spawn_points[sp_index];
+			real_point3d grounded;
+			long surf;
+
+			if (sp->bsp_index != NONE && sp->bsp_index != global_structure_bsp_index)
+				continue;
+			surf = firefight_find_walkable_surface(&sp->position, &grounded);
+			if (surf != NONE)
+			{
+				sp->position = grounded;
+				sp->surface_index = surf;
+				walkable_count++;
+			}
+		}
+		platform_log("Firefight: %d/%d spawn spots have walkable navmesh surfaces in BSP %d",
+			(int)walkable_count, (int)firefight.spawn_point_count, (int)global_structure_bsp_index);
+	}
 }
 
 static void firefight_discover_supplies(
@@ -806,6 +1007,8 @@ static short firefight_nav_icon(
 static void firefight_clear_zone_marker(
 	void)
 {
+	firefight.zone_ring_valid = FALSE;
+	firefight.zone_surface_index = NONE;
 	if (firefight.zone_flag_index != NONE)
 	{
 		hud_deactivate_team_nav_point_with_flag(_game_team_player, firefight.zone_flag_index);
@@ -821,6 +1024,55 @@ static void firefight_clear_zone_marker(
 			object_delete(firefight.zone_beacon_object);
 		firefight.zone_beacon_object = NONE;
 	}
+}
+
+/* pre-sample a terrain-hugging 3D perimeter ring once whenever a zone locks */
+static void firefight_build_zone_ring(
+	void)
+{
+	struct collision_bsp *bsp = global_collision_bsp_get();
+	short index;
+
+	firefight.zone_ring_valid = FALSE;
+	if (!firefight.zone_locked)
+		return;
+	for (index = 0; index < FIREFIGHT_ZONE_RING_SEGMENTS; index++)
+	{
+		real angle = (real)index * (_pi * 2.0f / (real)FIREFIGHT_ZONE_RING_SEGMENTS);
+		real_point3d pt;
+
+		pt.x = firefight.zone_center.x + (real)cos(angle) * FIREFIGHT_ZONE_RADIUS;
+		pt.y = firefight.zone_center.y + (real)sin(angle) * FIREFIGHT_ZONE_RADIUS;
+		pt.z = firefight.zone_center.z;
+		if (bsp)
+		{
+			real_point3d origin = pt;
+			real_vector3d down;
+			struct collision_bsp_test_vector_result hit;
+
+			origin.z += 2.5f;
+			down.i = 0.0f;
+			down.j = 0.0f;
+			down.k = -5.0f;
+			if (collision_bsp_test_vector(
+				FLAG(_collision_test_front_facing_surfaces_bit),
+				bsp,
+				0,
+				NULL,
+				&origin,
+				&down,
+				REAL_MAX,
+				&hit))
+			{
+				real_point3d ground;
+
+				point_from_line3d(&origin, &down, hit.t, &ground);
+				pt.z = PIN(ground.z, firefight.zone_center.z - 2.0f, firefight.zone_center.z + 2.0f);
+			}
+		}
+		firefight.zone_ring[index] = pt;
+	}
+	firefight.zone_ring_valid = TRUE;
 }
 
 static void firefight_spawn_zone_beacon(
@@ -873,6 +1125,7 @@ static void firefight_set_zone_marker(
 
 	if (!firefight.zone_locked)
 		return;
+	firefight_build_zone_ring();
 	if (firefight.zone_flag_index != NONE)
 	{
 		icon = firefight.mode == _firefight_mode_zone ?
@@ -914,53 +1167,389 @@ static void firefight_update_ally_rally_points(
 	boolean force)
 {
 	real_point3d players[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
+	long player_units[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 	short player_count;
 	short index;
 
 	if (firefight.ally_count <= 0)
 		return;
-	player_count = firefight_living_players(players, NULL, HALO_PORT_MAXIMUM_NETWORK_PLAYERS);
+	player_count = firefight_living_players(players, player_units, HALO_PORT_MAXIMUM_NETWORK_PLAYERS);
 	if (!firefight.zone_locked && player_count <= 0)
 		return;
 
 	for (index = 0; index < firefight.ally_count; index++)
 	{
 		struct firefight_ally *ally = &firefight.allies[index];
+		short player_slot = player_count > 0 ? (short)(index % player_count) : 0;
 		real_point3d base = firefight.zone_locked ?
-			firefight.zone_center : players[index % player_count];
+			firefight.zone_center : players[player_slot];
 		boolean need_update = force || !ally->rally_valid ||
-			firefight_distance_sq(&base, &ally->rally_anchor) > 2.25f;
+			ally->rally_surface_index == NONE ||
+			firefight_distance_sq(&base, &ally->rally_anchor) > 1.44f;
 
 		if (need_update)
 		{
 			real angle = (real)index * (_pi * 2.0f / (real)MAX(firefight.ally_count, 1));
-			real radius = firefight.zone_locked ? 3.4f : 2.8f;
+			real radius = firefight.zone_locked ? 2.8f : 2.2f;
 			real_point3d desired = base;
 			real_point3d spot;
+			real_point3d grounded;
+			long surf = NONE;
 
 			desired.x += (real)cos(angle) * radius;
 			desired.y += (real)sin(angle) * radius;
-			if (coop_enemies_spread_position(&desired, (short)(index + 1), NULL, &spot) ||
-				coop_enemies_spread_position(&base, (short)(index + 1), NULL, &spot) ||
-				coop_enemies_fallback_position(&base, (short)(index + 1), &spot))
+			if (coop_enemies_spread_position(&desired, (short)(index + 1), NULL, &spot))
+				surf = firefight_find_walkable_surface(&spot, &grounded);
+			if (surf == NONE)
+				surf = firefight_find_nearby_walkable_surface(&desired, &grounded);
+			if (surf == NONE)
+				surf = firefight_find_nearby_walkable_surface(&base, &grounded);
+			if (surf == NONE && firefight.zone_locked && firefight.zone_surface_index != NONE)
 			{
-				ally->rally_point = spot;
+				grounded = firefight.zone_center;
+				surf = firefight.zone_surface_index;
 			}
-			else
+			if (surf == NONE && !firefight.zone_locked && player_count > 0)
 			{
-				ally->rally_point = base;
+				long psurf = biped_find_pathfinding_surface_index(player_units[player_slot], &grounded);
+
+				if (firefight_surface_is_walkable(global_structure_bsp_get(), psurf))
+					surf = psurf;
 			}
-			ally->rally_anchor = base;
-			ally->rally_valid = TRUE;
+			if (surf != NONE)
+			{
+				ally->rally_point = grounded;
+				ally->rally_surface_index = surf;
+				ally->rally_anchor = base;
+				ally->rally_valid = TRUE;
+			}
 		}
-		if (ally->actor_index != NONE && ally->unit_index != NONE)
+		if (ally->actor_index != NONE && ally->unit_index != NONE && ally->rally_valid)
 		{
 			struct object_datum *unit = object_try_and_get_and_verify_type(ally->unit_index, _object_mask_unit);
 
-			if (unit && firefight_distance_sq(&unit->object.position, &ally->rally_point) > 25.0f)
+			if (unit && firefight_distance_sq(&unit->object.position, &ally->rally_point) > 9.0f)
+			{
 				actor_set_active(ally->actor_index, TRUE);
+				actor_set_dormant(ally->actor_index, FALSE);
+			}
 		}
 	}
+}
+
+static void firefight_log_ally_movement(
+	void)
+{
+	real total_rally_dist = 0.0f;
+	real max_moved = 0.0f;
+	short counted = 0;
+	short valid_surfaces = 0;
+	short index;
+
+	if (firefight.ally_count <= 0)
+		return;
+	for (index = 0; index < firefight.ally_count; index++)
+	{
+		struct firefight_ally const *ally = &firefight.allies[index];
+		struct object_datum *unit = object_try_and_get_and_verify_type(ally->unit_index, _object_mask_unit);
+
+		if (!unit)
+			continue;
+		if (ally->rally_valid && ally->rally_surface_index != NONE)
+		{
+			real moved = (real)sqrt(firefight_distance_sq(&unit->object.position, &ally->spawn_position));
+
+			total_rally_dist += (real)sqrt(firefight_distance_sq(&unit->object.position, &ally->rally_point));
+			if (moved > max_moved)
+				max_moved = moved;
+			valid_surfaces++;
+		}
+		counted++;
+	}
+	if (counted > 0)
+	{
+		platform_log("Firefight: Allies (%d alive, %d nav-valid): avg_to_rally=%.1fwu max_moved=%.1fwu",
+			(int)counted, (int)valid_surfaces,
+			valid_surfaces > 0 ? total_rally_dist / (real)valid_surfaces : -1.0f,
+			max_moved);
+	}
+}
+
+/* counts how many outer-ring walkable spawn points are genuinely A*-connected to hub */
+static short firefight_count_reachable_spawns(
+	real_point3d const *hub,
+	long hub_surface,
+	real min_dist,
+	real max_dist,
+	real max_path,
+	short stop_at)
+{
+	short index;
+	short tested = 0;
+	short reachable = 0;
+	short start_offset;
+
+	if (firefight.spawn_point_count <= 0 || hub_surface == NONE)
+		return 0;
+	start_offset = (short)(firefight_rand() % (unsigned long)firefight.spawn_point_count);
+	for (index = 0; index < firefight.spawn_point_count && tested < 10 && reachable < stop_at; index++)
+	{
+		short idx = (short)((start_offset + index) % firefight.spawn_point_count);
+		struct firefight_spawn_point const *sp = &firefight.spawn_points[idx];
+		real dsq;
+
+		if (sp->surface_index == NONE)
+			continue;
+		if (sp->bsp_index != NONE && sp->bsp_index != global_structure_bsp_index)
+			continue;
+		dsq = firefight_distance_sq(&sp->position, hub);
+		if (dsq < min_dist * min_dist || dsq > max_dist * max_dist)
+			continue;
+		if ((real)fabs(sp->position.z - hub->z) > 6.0f)
+			continue;
+		tested++;
+		if (firefight_path_reachable(&sp->position, sp->surface_index, hub, hub_surface, max_path))
+			reachable++;
+	}
+	return reachable;
+}
+
+/* picks a varied, well-connected starting arena hub in the active BSP */
+static boolean firefight_pick_start_arena(
+	void)
+{
+	short hub_indices[12];
+	real hub_scores[12];
+	short hub_count = 0;
+	short index, other;
+
+	firefight.has_arena_start = FALSE;
+	firefight.arena_start_surface = NONE;
+	if (firefight.spawn_point_count <= 0)
+		return FALSE;
+
+	for (index = 0; index < firefight.spawn_point_count; index++)
+	{
+		struct firefight_spawn_point const *sp = &firefight.spawn_points[index];
+		struct location loc;
+		short near_cover = 0;
+		short outer_ring = 0;
+		short zone_targets = 0;
+		real score;
+		boolean too_close = FALSE;
+		short k;
+
+		if (sp->surface_index == NONE)
+			continue;
+		if (sp->bsp_index != NONE && sp->bsp_index != global_structure_bsp_index)
+			continue;
+		if (firefight_point_in_bsp_switch(&sp->position))
+			continue;
+		scenario_location_from_point(&loc, &sp->position);
+		if (loc.cluster_index == NONE)
+			continue;
+
+		for (other = 0; other < firefight.spawn_point_count; other++)
+		{
+			struct firefight_spawn_point const *op = &firefight.spawn_points[other];
+			real dsq, dz;
+
+			if (other == index || op->surface_index == NONE)
+				continue;
+			if (op->bsp_index != NONE && op->bsp_index != global_structure_bsp_index)
+				continue;
+			dsq = firefight_distance_sq(&sp->position, &op->position);
+			dz = (real)fabs(op->position.z - sp->position.z);
+			if (dsq <= 100.0f && dz <= 2.5f)
+				near_cover++;
+			if (dsq >= 144.0f && dsq <= 1156.0f && dz <= 5.5f)
+				outer_ring++;
+			if (dsq >= FIREFIGHT_DEFEND_ZONE_MIN_DIST * FIREFIGHT_DEFEND_ZONE_MIN_DIST &&
+				dsq <= FIREFIGHT_DEFEND_ZONE_MAX_DIST * FIREFIGHT_DEFEND_ZONE_MAX_DIST &&
+				dz <= FIREFIGHT_DEFEND_ZONE_MAX_DZ)
+			{
+				zone_targets++;
+			}
+		}
+		if (outer_ring < 4)
+			continue;
+		if (firefight.mode == _firefight_mode_zone && zone_targets < 1)
+			continue;
+		score = (real)MIN(near_cover, 12) * 3.0f +
+			(real)MIN(outer_ring, 20) * 2.0f +
+			(real)MIN(zone_targets, 10) * 3.5f +
+			(real)(firefight_rand() % 30);
+
+		/* keep hubs spatially diverse (>= 12 wu apart) so matches vary across the map */
+		for (k = 0; k < hub_count; k++)
+		{
+			if (firefight_distance_sq(&sp->position, &firefight.spawn_points[hub_indices[k]].position) < 144.0f)
+			{
+				if (score > hub_scores[k])
+				{
+					hub_indices[k] = index;
+					hub_scores[k] = score;
+				}
+				too_close = TRUE;
+				break;
+			}
+		}
+		if (too_close)
+			continue;
+
+		if (hub_count < (short)NUMBEROF(hub_indices))
+		{
+			hub_indices[hub_count] = index;
+			hub_scores[hub_count] = score;
+			hub_count++;
+		}
+		else
+		{
+			short worst = 0;
+
+			for (k = 1; k < hub_count; k++)
+			{
+				if (hub_scores[k] < hub_scores[worst])
+					worst = k;
+			}
+			if (score > hub_scores[worst])
+			{
+				hub_indices[worst] = index;
+				hub_scores[worst] = score;
+			}
+		}
+	}
+
+	/* randomly test diverse top hubs with real A* reachability proofs */
+	while (hub_count > 0)
+	{
+		short pick_slot = (short)(firefight_rand() % (unsigned long)hub_count);
+		struct firefight_spawn_point const *hub = &firefight.spawn_points[hub_indices[pick_slot]];
+		boolean zone_ok = TRUE;
+
+		hub_indices[pick_slot] = hub_indices[hub_count - 1];
+		hub_scores[pick_slot] = hub_scores[hub_count - 1];
+		hub_count--;
+
+		if (firefight_count_reachable_spawns(
+			&hub->position, hub->surface_index, 12.0f, 34.0f, 48.0f, 3) < 2)
+		{
+			continue;
+		}
+		if (firefight.mode == _firefight_mode_zone)
+		{
+			zone_ok = FALSE;
+			for (other = 0; other < firefight.spawn_point_count; other++)
+			{
+				struct firefight_spawn_point const *zp = &firefight.spawn_points[other];
+				real dsq;
+
+				if (zp->surface_index == NONE)
+					continue;
+				if (zp->bsp_index != NONE && zp->bsp_index != global_structure_bsp_index)
+					continue;
+				dsq = firefight_distance_sq(&hub->position, &zp->position);
+				if (dsq < FIREFIGHT_DEFEND_ZONE_MIN_DIST * FIREFIGHT_DEFEND_ZONE_MIN_DIST ||
+					dsq > FIREFIGHT_DEFEND_ZONE_MAX_DIST * FIREFIGHT_DEFEND_ZONE_MAX_DIST ||
+					(real)fabs(zp->position.z - hub->position.z) > FIREFIGHT_DEFEND_ZONE_MAX_DZ)
+				{
+					continue;
+				}
+				if (firefight_path_reachable(
+					&hub->position, hub->surface_index,
+					&zp->position, zp->surface_index,
+					FIREFIGHT_DEFEND_ZONE_MAX_PATH))
+				{
+					zone_ok = TRUE;
+					break;
+				}
+			}
+		}
+		if (!zone_ok)
+			continue;
+
+		firefight.arena_start = hub->position;
+		firefight.arena_start_surface = hub->surface_index;
+		firefight.has_arena_start = TRUE;
+		platform_log("Firefight: Arena Start selected at (%.1f, %.1f, %.1f) surf=%ld",
+			firefight.arena_start.x, firefight.arena_start.y, firefight.arena_start.z,
+			firefight.arena_start_surface);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static void firefight_orient_players_toward(
+	real_point3d const *face_target)
+{
+	struct data_iterator iterator;
+	struct player_datum *player;
+
+	if (!face_target)
+		return;
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct unit_datum *unit;
+		real_vector3d forward;
+
+		if (player->unit_index == NONE || player->quit_out_of_game)
+			continue;
+		unit = (struct unit_datum *)object_try_and_get_and_verify_type(player->unit_index, _object_mask_unit);
+		if (!unit || TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+			continue;
+		forward.i = face_target->x - unit->object.position.x;
+		forward.j = face_target->y - unit->object.position.y;
+		forward.k = 0.0f;
+		if (normalize3d(&forward) > 0.01f)
+		{
+			unit->unit.desired_facing_vector = forward;
+			unit->unit.desired_aiming_vector = forward;
+			unit->unit.desired_looking_vector = forward;
+			if (player->local_player_index != NONE)
+				player_control_set_facing(player->local_player_index, &forward);
+		}
+	}
+}
+
+static void firefight_teleport_players_to(
+	real_point3d const *center,
+	real_point3d const *face_target)
+{
+	struct data_iterator iterator;
+	struct player_datum *player;
+	short slot = 0;
+
+	if (!center)
+		return;
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct unit_datum *unit;
+		real_point3d spot = *center;
+		real_point3d safe_spot;
+
+		if (player->unit_index == NONE || player->quit_out_of_game)
+			continue;
+		unit = (struct unit_datum *)object_try_and_get_and_verify_type(player->unit_index, _object_mask_unit);
+		if (!unit || TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+			continue;
+		if (slot > 0)
+		{
+			if (!coop_enemies_spread_position(center, (short)(slot + 1), NULL, &spot))
+				coop_enemies_fallback_position(center, (short)(slot + 1), &spot);
+		}
+		spot.z += 0.1f;
+		/* dry-run biped_fix_position and BSP-switch check so player_teleport never pseudo-kills */
+		if (biped_fix_position(player->unit_index, NONE, &spot, &safe_spot, 2.0f, FALSE, TRUE, TRUE) &&
+			!firefight_point_in_bsp_switch(&safe_spot))
+		{
+			player_teleport(iterator.datum_index, NONE, &safe_spot);
+		}
+		slot++;
+	}
+	if (face_target)
+		firefight_orient_players_toward(face_target);
 }
 
 static boolean firefight_pick_defend_zone(
@@ -970,132 +1559,200 @@ static boolean firefight_pick_defend_zone(
 	short player_count = firefight_living_players(players, NULL, HALO_PORT_MAXIMUM_NETWORK_PLAYERS);
 	real_point3d prev_center = firefight.zone_center;
 	boolean had_prev = relocating && firefight.zone_locked;
-	short best_indices[5];
-	real best_scores[5];
-	short best_count = 0;
-	short index, other;
+	real_point3d ref;
+	long ref_surface = NONE;
+	short pass;
 
 	if (firefight.spawn_point_count <= 0)
 		return FALSE;
 
-	for (index = 0; index < firefight.spawn_point_count; index++)
+	if (had_prev)
 	{
-		struct firefight_spawn_point const *sp = &firefight.spawn_points[index];
-		struct location loc;
-		real score = 0.0f;
-		short near_cover = 0;
-		short outer_ring = 0;
-
-		if (sp->bsp_index != NONE && sp->bsp_index != global_structure_bsp_index)
-			continue;
-		scenario_location_from_point(&loc, &sp->position);
-		if (loc.cluster_index == NONE)
-			continue;
-		if (had_prev && firefight_distance_sq(&sp->position, &prev_center) < 400.0f)
-			continue;
-		if (player_count > 0)
-		{
-			real dsq = firefight_distance_sq(&sp->position, &players[0]);
-			real dist = (real)sqrt(dsq);
-			real elev;
-
-			if (dist < 14.0f || dist > 60.0f)
-				continue;
-			score += 50.0f - (real)fabs(dist - 30.0f);
-			elev = sp->position.z - players[0].z;
-			score += PIN(elev * 2.0f, -6.0f, 14.0f);
-		}
-
-		for (other = 0; other < firefight.spawn_point_count; other++)
-		{
-			real dsq;
-
-			if (other == index)
-				continue;
-			if (firefight.spawn_points[other].bsp_index != NONE &&
-				firefight.spawn_points[other].bsp_index != global_structure_bsp_index)
-				continue;
-			dsq = firefight_distance_sq(&sp->position, &firefight.spawn_points[other].position);
-			if (dsq <= 100.0f)
-				near_cover++;
-			else if (dsq >= 324.0f && dsq <= 2500.0f)
-				outer_ring++;
-		}
-		if (outer_ring < 4)
-			continue;
-		score += (real)MIN(near_cover, 12) * 3.0f + (real)MIN(outer_ring, 20) * 1.5f;
-		score += (real)(firefight_rand() % 18);
-
-		if (best_count < (short)NUMBEROF(best_indices))
-		{
-			best_indices[best_count] = index;
-			best_scores[best_count] = score;
-			best_count++;
-		}
-		else
-		{
-			short worst = 0;
-			short k;
-
-			for (k = 1; k < best_count; k++)
-			{
-				if (best_scores[k] < best_scores[worst])
-					worst = k;
-			}
-			if (score > best_scores[worst])
-			{
-				best_indices[worst] = index;
-				best_scores[worst] = score;
-			}
-		}
+		ref = prev_center;
+		ref_surface = firefight.zone_surface_index;
+		if (ref_surface == NONE)
+			ref_surface = firefight_find_nearby_walkable_surface(&ref, &ref);
+	}
+	else if (firefight.has_arena_start)
+	{
+		ref = firefight.arena_start;
+		ref_surface = firefight.arena_start_surface;
+	}
+	else if (player_count > 0)
+	{
+		ref = players[0];
+		ref_surface = firefight_find_nearby_walkable_surface(&players[0], &ref);
+	}
+	else
+	{
+		return FALSE;
 	}
 
-	if (best_count <= 0)
-		return FALSE;
-
-	firefight_clear_zone_marker();
+	/* pass 0: realistic 8-18 wu (~25-55m), gentle slope, A*-verified walkable;
+	pass 1: slightly wider fallback for very tight or sparse maps */
+	for (pass = 0; pass < 2; pass++)
 	{
-		short pick = best_indices[firefight_rand() % (unsigned long)best_count];
-		struct scenario *scenario = global_scenario_get();
-		real_point3d chosen = firefight.spawn_points[pick].position;
-		real_point3d grounded;
-		long f;
+		real min_dist = pass == 0 ?
+			(relocating ? 10.0f : FIREFIGHT_DEFEND_ZONE_MIN_DIST) : 6.0f;
+		real max_dist = pass == 0 ?
+			(relocating ? 22.0f : FIREFIGHT_DEFEND_ZONE_MAX_DIST) : 26.0f;
+		real ideal_dist = relocating ? 15.0f : FIREFIGHT_DEFEND_ZONE_IDEAL_DIST;
+		real max_dz = pass == 0 ? FIREFIGHT_DEFEND_ZONE_MAX_DZ : 5.0f;
+		real max_path = pass == 0 ?
+			(relocating ? 34.0f : FIREFIGHT_DEFEND_ZONE_MAX_PATH) : 42.0f;
+		short best_indices[10];
+		real best_scores[10];
+		short best_count = 0;
+		short index, other;
 
-		if (coop_enemies_spread_position(&chosen, 1, NULL, &grounded))
-			chosen = grounded;
-		firefight.zone_center = chosen;
-		firefight.zone_locked = TRUE;
-		firefight.zone_flag_index = NONE;
-
-		/* reuse a nearby native scenario cutscene_flag if one sits right on the zone */
-		if (scenario)
+		for (index = 0; index < firefight.spawn_point_count; index++)
 		{
-			real best_flag_sq = 12.25f; /* 3.5 wu */
+			struct firefight_spawn_point const *sp = &firefight.spawn_points[index];
+			struct location loc;
+			real dsq, dist, dz, elev, score;
+			short near_cover = 0;
+			short outer_ring = 0;
 
-			for (f = 0; f < scenario->cutscene_flags.count; f++)
+			if (sp->surface_index == NONE)
+				continue;
+			if (sp->bsp_index != NONE && sp->bsp_index != global_structure_bsp_index)
+				continue;
+			if (firefight_point_in_bsp_switch(&sp->position))
+				continue;
+			scenario_location_from_point(&loc, &sp->position);
+			if (loc.cluster_index == NONE)
+				continue;
+			if (had_prev && firefight_distance_sq(&sp->position, &prev_center) < 100.0f)
+				continue;
+			dsq = firefight_distance_sq(&sp->position, &ref);
+			if (dsq < min_dist * min_dist || dsq > max_dist * max_dist)
+				continue;
+			elev = sp->position.z - ref.z;
+			dz = (real)fabs(elev);
+			if (dz > max_dz)
+				continue;
+
+			for (other = 0; other < firefight.spawn_point_count; other++)
 			{
-				struct scenario_cutscene_flag *flag = TAG_BLOCK_GET_ELEMENT(
-					&scenario->cutscene_flags, f, struct scenario_cutscene_flag);
+				struct firefight_spawn_point const *op = &firefight.spawn_points[other];
+				real odsq;
 
-				if (flag)
+				if (other == index || op->surface_index == NONE)
+					continue;
+				if (op->bsp_index != NONE && op->bsp_index != global_structure_bsp_index)
+					continue;
+				odsq = firefight_distance_sq(&sp->position, &op->position);
+				if (odsq <= 100.0f)
+					near_cover++;
+				else if (odsq >= 144.0f && odsq <= 1296.0f &&
+					(real)fabs(op->position.z - sp->position.z) <= 6.0f)
+					outer_ring++;
+			}
+			if (outer_ring < (pass == 0 ? 4 : 2))
+				continue;
+
+			dist = (real)sqrt(dsq);
+			score = 60.0f - (real)fabs(dist - ideal_dist) * 3.0f;
+			score += PIN(elev * 2.0f, -4.0f, 5.0f);
+			score += (real)MIN(near_cover, 10) * 2.5f + (real)MIN(outer_ring, 16) * 1.5f;
+			score += (real)(firefight_rand() % 14);
+
+			if (best_count < (short)NUMBEROF(best_indices))
+			{
+				best_indices[best_count] = index;
+				best_scores[best_count] = score;
+				best_count++;
+			}
+			else
+			{
+				short worst = 0;
+				short k;
+
+				for (k = 1; k < best_count; k++)
 				{
-					real dsq = firefight_distance_sq(&flag->position, &chosen);
-
-					if (dsq < best_flag_sq)
-					{
-						best_flag_sq = dsq;
-						firefight.zone_flag_index = (short)f;
-					}
+					if (best_scores[k] < best_scores[worst])
+						worst = k;
+				}
+				if (score > best_scores[worst])
+				{
+					best_indices[worst] = index;
+					best_scores[worst] = score;
 				}
 			}
 		}
-		firefight_set_zone_marker();
-		firefight_update_ally_rally_points(TRUE);
-		platform_log("Firefight: Defend Zone set at (%.1f, %.1f, %.1f) flag=%d",
-			firefight.zone_center.x, firefight.zone_center.y, firefight.zone_center.z,
-			(int)firefight.zone_flag_index);
+
+		/* verify A* reachability from player/start AND from outer-ring enemy spawns */
+		while (best_count > 0)
+		{
+			short pick_slot = 0;
+			short k;
+			struct firefight_spawn_point const *cand;
+
+			for (k = 1; k < best_count; k++)
+			{
+				if (best_scores[k] > best_scores[pick_slot])
+					pick_slot = k;
+			}
+			cand = &firefight.spawn_points[best_indices[pick_slot]];
+			best_indices[pick_slot] = best_indices[best_count - 1];
+			best_scores[pick_slot] = best_scores[best_count - 1];
+			best_count--;
+
+			if (ref_surface != NONE &&
+				!firefight_path_reachable(&ref, ref_surface, &cand->position, cand->surface_index, max_path))
+			{
+				continue;
+			}
+			if (pass == 0 &&
+				firefight_count_reachable_spawns(
+					&cand->position, cand->surface_index, 12.0f, 36.0f, 50.0f, 2) < 2)
+			{
+				continue;
+			}
+
+			firefight_clear_zone_marker();
+			{
+				struct scenario *scenario = global_scenario_get();
+				long f;
+				real chosen_dist = (real)sqrt(firefight_distance_sq(&cand->position, &ref));
+
+				firefight.zone_center = cand->position;
+				firefight.zone_surface_index = cand->surface_index;
+				firefight.zone_locked = TRUE;
+				firefight.zone_flag_index = NONE;
+
+				if (scenario)
+				{
+					real best_flag_sq = 12.25f;
+
+					for (f = 0; f < scenario->cutscene_flags.count; f++)
+					{
+						struct scenario_cutscene_flag *flag = TAG_BLOCK_GET_ELEMENT(
+							&scenario->cutscene_flags, f, struct scenario_cutscene_flag);
+
+						if (flag)
+						{
+							real fdsq = firefight_distance_sq(&flag->position, &firefight.zone_center);
+
+							if (fdsq < best_flag_sq)
+							{
+								best_flag_sq = fdsq;
+								firefight.zone_flag_index = (short)f;
+							}
+						}
+					}
+				}
+				firefight_set_zone_marker();
+				firefight_update_ally_rally_points(TRUE);
+				platform_log("Firefight: Defend Zone set at (%.1f, %.1f, %.1f) dist=%.1fwu dz=%.1fwu surf=%ld flag=%d",
+					firefight.zone_center.x, firefight.zone_center.y, firefight.zone_center.z,
+					chosen_dist, firefight.zone_center.z - ref.z,
+					firefight.zone_surface_index, (int)firefight.zone_flag_index);
+			}
+			return TRUE;
+		}
 	}
-	return TRUE;
+	return FALSE;
 }
 
 static void firefight_lock_fortress_at_players(
@@ -1103,18 +1760,23 @@ static void firefight_lock_fortress_at_players(
 {
 	real_point3d players[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 	short player_count = firefight_living_players(players, NULL, HALO_PORT_MAXIMUM_NETWORK_PLAYERS);
+	real_point3d grounded;
+	long surf;
 
 	if (player_count <= 0)
 		return;
 	firefight_clear_zone_marker();
-	firefight.zone_center = players[0];
+	surf = firefight_find_nearby_walkable_surface(&players[0], &grounded);
+	firefight.zone_center = surf != NONE ? grounded : players[0];
+	firefight.zone_surface_index = surf;
 	firefight.zone_locked = TRUE;
 	firefight.zone_flag_index = NONE;
 	firefight_set_zone_marker();
 	firefight_update_ally_rally_points(TRUE);
-	platform_log("Firefight: Fortress locked at (%.1f, %.1f, %.1f)",
-		firefight.zone_center.x, firefight.zone_center.y, firefight.zone_center.z);
-	firefight_announce("FORTRESS LOCKED! Hold the marked position!");
+	platform_log("Firefight: Fortress locked at (%.1f, %.1f, %.1f) surf=%ld",
+		firefight.zone_center.x, firefight.zone_center.y, firefight.zone_center.z,
+		firefight.zone_surface_index);
+	firefight_announce("FORTRESS LOCKED! Hold the marked perimeter!");
 }
 
 static void firefight_reinforce_allies(
@@ -1189,6 +1851,8 @@ static void firefight_reinforce_allies(
 			break;
 		firefight.allies[firefight.ally_count].actor_index = actor_index;
 		firefight.allies[firefight.ally_count].unit_index = actor->meta.unit_index;
+		firefight.allies[firefight.ally_count].spawn_position = unit->object.position;
+		firefight.allies[firefight.ally_count].rally_surface_index = NONE;
 		firefight.allies[firefight.ally_count].rally_valid = FALSE;
 		firefight.ally_count++;
 		spawned++;
@@ -1409,8 +2073,10 @@ static boolean firefight_pick_spawn_position(
 	real_point3d players[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 	short player_count = firefight_living_players(players, NULL, HALO_PORT_MAXIMUM_NETWORK_PLAYERS);
 	real_point3d anchor;
-	short best_indices[12];
-	real best_scores[12];
+	real_point3d anchor_ground;
+	long anchor_surface = NONE;
+	short best_indices[16];
+	real best_scores[16];
 	short best_count = 0;
 	real min_anchor_dist = firefight.zone_locked ? FIREFIGHT_ZONE_MIN_SPAWN_DISTANCE : FIREFIGHT_MIN_SPAWN_DISTANCE;
 	real ideal_min_dist = firefight.zone_locked ? FIREFIGHT_ZONE_IDEAL_MIN_DISTANCE : FIREFIGHT_IDEAL_MIN_DISTANCE;
@@ -1424,6 +2090,10 @@ static boolean firefight_pick_spawn_position(
 	if (firefight.zone_locked)
 	{
 		anchor = firefight.zone_center;
+		anchor_surface = firefight.zone_surface_index;
+		anchor_ground = anchor;
+		if (anchor_surface == NONE)
+			anchor_surface = firefight_find_nearby_walkable_surface(&anchor, &anchor_ground);
 	}
 	else
 	{
@@ -1437,23 +2107,26 @@ static boolean firefight_pick_spawn_position(
 		anchor.x /= (real)player_count;
 		anchor.y /= (real)player_count;
 		anchor.z /= (real)player_count;
+		anchor_surface = firefight_find_nearby_walkable_surface(&players[0], &anchor_ground);
 	}
 
-	/* pass 0 enforces the wider outer perimeter; pass 1 relaxes for tight indoor maps */
+	/* pass 0 enforces walkable navmesh spots in the outer ring; pass 1 relaxes for tight maps */
 	for (pass = 0; pass < 2 && best_count == 0; pass++)
 	{
-		real pass_min_anchor = pass == 0 ? min_anchor_dist : 9.0f;
-		real pass_min_player = pass == 0 ? FIREFIGHT_MIN_PLAYER_DISTANCE : 8.0f;
+		real pass_min_anchor = pass == 0 ? min_anchor_dist : 8.0f;
+		real pass_min_player = pass == 0 ? FIREFIGHT_MIN_PLAYER_DISTANCE : 7.0f;
 		real ideal_mid = (ideal_min_dist + ideal_max_dist) * 0.5f;
 
 		for (index = 0; index < firefight.spawn_point_count; index++)
 		{
 			struct firefight_spawn_point const *sp = &firefight.spawn_points[index];
 			real min_player_sq = 1e30f;
-			real anchor_sq, dist, score;
+			real anchor_sq, dist, dz, score;
 			struct location loc;
 			boolean hidden = TRUE;
 
+			if (pass == 0 && sp->surface_index == NONE)
+				continue;
 			if (sp->bsp_index != NONE && sp->bsp_index != global_structure_bsp_index)
 				continue;
 			anchor_sq = firefight_distance_sq(&sp->position, &anchor);
@@ -1480,7 +2153,11 @@ static boolean firefight_pick_spawn_position(
 			else if (dist <= ideal_max_dist)
 				score = 100.0f - (real)fabs(dist - ideal_mid) * 1.5f;
 			else
-				score = 60.0f - (dist - ideal_max_dist) * 1.5f;
+				score = 60.0f - (dist - ideal_max_dist) * 1.8f;
+
+			dz = (real)fabs(sp->position.z - anchor.z);
+			if (dz > 6.0f)
+				score -= (dz - 6.0f) * 12.0f;
 
 			for (p = 0; p < player_count; p++)
 			{
@@ -1493,7 +2170,7 @@ static boolean firefight_pick_spawn_position(
 			if (hidden && firefight.zone_locked && !firefight_line_blocked(&anchor, &sp->position))
 				hidden = FALSE;
 			if (hidden)
-				score += 45.0f;
+				score += 40.0f;
 			score += (real)(firefight_rand() % 25);
 
 			if (best_count < (short)NUMBEROF(best_indices))
@@ -1521,17 +2198,23 @@ static boolean firefight_pick_spawn_position(
 		}
 	}
 
-	/* try the top-scored perimeter spots with floor & clearance validation */
+	/* try top-scored spots, preferring ones A*-connected to the anchor so enemies don't trap */
 	while (best_count > 0)
 	{
 		short pick = (short)(firefight_rand() % (unsigned long)best_count);
-		real_point3d candidate = firefight.spawn_points[best_indices[pick]].position;
+		struct firefight_spawn_point const *sp = &firefight.spawn_points[best_indices[pick]];
+		real_point3d candidate = sp->position;
 		real_point3d spread;
 
 		best_indices[pick] = best_indices[best_count - 1];
 		best_scores[pick] = best_scores[best_count - 1];
 		best_count--;
 
+		if (anchor_surface != NONE && sp->surface_index != NONE &&
+			!firefight_path_reachable(&sp->position, sp->surface_index, &anchor_ground, anchor_surface, 52.0f))
+		{
+			continue;
+		}
 		if (coop_enemies_spread_position(&candidate, (short)(firefight_rand() % 12), NULL, &spread) ||
 			coop_enemies_fallback_position(&candidate, (short)(1 + (firefight_rand() % 6)), &spread))
 		{
@@ -1545,7 +2228,7 @@ static boolean firefight_pick_spawn_position(
 	for (index = 0; index < 16; index++)
 	{
 		real angle = (real)((index + (short)(firefight_rand() % 16)) % 16) * (_pi * 2.0f / 16.0f);
-		real radius = 18.0f + (real)(firefight_rand() % 10);
+		real radius = 14.0f + (real)(firefight_rand() % 10);
 		real_point3d probe = anchor;
 		real_point3d spread;
 		struct location loc;
@@ -1986,23 +2669,134 @@ boolean firefight_actor_charges(
 boolean firefight_ally_guard_point(
 	long actor_index,
 	real_point3d *out_point,
+	long *out_surface_index,
 	real *out_radius)
 {
 	short index;
 
-	if (!firefight.active || actor_index == NONE || !out_point || !out_radius)
+	if (!firefight.active || actor_index == NONE || !out_point || !out_surface_index || !out_radius)
 		return FALSE;
 	for (index = 0; index < firefight.ally_count; index++)
 	{
 		if (firefight.allies[index].actor_index == actor_index &&
-			firefight.allies[index].rally_valid)
+			firefight.allies[index].rally_valid &&
+			firefight.allies[index].rally_surface_index != NONE)
 		{
 			*out_point = firefight.allies[index].rally_point;
+			*out_surface_index = firefight.allies[index].rally_surface_index;
 			*out_radius = FIREFIGHT_ALLY_GUARD_RADIUS;
 			return TRUE;
 		}
 	}
 	return FALSE;
+}
+
+void firefight_render_zone_visual(
+	void)
+{
+	real pulse;
+	short index;
+
+	if (!firefight.active)
+		return;
+	pulse = 0.80f + 0.20f * (real)sin((real)(system_milliseconds() % 6283UL) * 0.003f);
+
+	if (firefight.zone_locked && firefight.zone_ring_valid)
+	{
+		real_argb_color ribbon_color;
+		real_argb_color border_color;
+		real_argb_color spire_color;
+		real_point3d spire_base = firefight.zone_center;
+		real_point3d spire_top = firefight.zone_center;
+
+		ribbon_color.alpha = 0.24f * pulse;
+		ribbon_color.red = 0.12f;
+		ribbon_color.green = firefight.mode == _firefight_mode_zone ? 0.72f : 0.85f;
+		ribbon_color.blue = 1.0f;
+
+		border_color.alpha = 1.0f;
+		border_color.red = 0.25f;
+		border_color.green = firefight.mode == _firefight_mode_zone ? 0.88f : 0.96f;
+		border_color.blue = 1.0f;
+
+		spire_color.alpha = 0.30f * pulse;
+		spire_color.red = 0.18f;
+		spire_color.green = 0.82f;
+		spire_color.blue = 1.0f;
+
+		for (index = 0; index < FIREFIGHT_ZONE_RING_SEGMENTS; index++)
+		{
+			short next = (short)((index + 1) % FIREFIGHT_ZONE_RING_SEGMENTS);
+			real_point3d b0 = firefight.zone_ring[index];
+			real_point3d b1 = firefight.zone_ring[next];
+			real_point3d t0 = b0;
+			real_point3d t1 = b1;
+
+			b0.z += 0.12f;
+			b1.z += 0.12f;
+			t0.z += 0.58f;
+			t1.z += 0.58f;
+			render_debug_quadrilateral(TRUE, &b0, &b1, &t1, &t0, &ribbon_color);
+			render_debug_line(TRUE, &b0, &b1, &border_color);
+			render_debug_line(TRUE, &t0, &t1, &border_color);
+
+			if ((index & 3) == 0)
+			{
+				real_point3d post_top = b0;
+
+				post_top.z += 0.95f;
+				render_debug_line(TRUE, &b0, &post_top, &border_color);
+			}
+		}
+
+		/* central glowing holographic spire so the zone stands out across hills */
+		spire_base.z += 0.15f;
+		spire_top.z += 6.5f;
+		render_debug_line(TRUE, &spire_base, &spire_top, &border_color);
+		{
+			real half_w = 0.18f;
+			real_point3d p0 = spire_base, p1 = spire_base, p2 = spire_top, p3 = spire_top;
+
+			p0.x -= half_w; p1.x += half_w; p2.x += half_w; p3.x -= half_w;
+			render_debug_quadrilateral(TRUE, &p0, &p1, &p2, &p3, &spire_color);
+			p0 = spire_base; p1 = spire_base; p2 = spire_top; p3 = spire_top;
+			p0.y -= half_w; p1.y += half_w; p2.y += half_w; p3.y -= half_w;
+			render_debug_quadrilateral(TRUE, &p0, &p1, &p2, &p3, &spire_color);
+		}
+		return;
+	}
+
+	/* Fortress prep preview: light pulsing perimeter around player 0 before lock-in */
+	if (firefight.mode == _firefight_mode_fortress &&
+		!firefight.zone_locked &&
+		firefight.phase == _firefight_phase_prep)
+	{
+		real_point3d players[1];
+		real_argb_color preview_color;
+
+		if (firefight_living_players(players, NULL, 1) <= 0)
+			return;
+		preview_color.alpha = 1.0f;
+		preview_color.red = 0.25f * pulse;
+		preview_color.green = 0.95f * pulse;
+		preview_color.blue = 0.65f * pulse;
+
+		for (index = 0; index < FIREFIGHT_ZONE_RING_SEGMENTS; index++)
+		{
+			real a0 = (real)index * (_pi * 2.0f / (real)FIREFIGHT_ZONE_RING_SEGMENTS);
+			real a1 = (real)((index + 1) % FIREFIGHT_ZONE_RING_SEGMENTS) *
+				(_pi * 2.0f / (real)FIREFIGHT_ZONE_RING_SEGMENTS);
+			real_point3d p0, p1;
+
+			p0.x = players[0].x + (real)cos(a0) * FIREFIGHT_ZONE_RADIUS;
+			p0.y = players[0].y + (real)sin(a0) * FIREFIGHT_ZONE_RADIUS;
+			p0.z = players[0].z + 0.18f;
+			p1.x = players[0].x + (real)cos(a1) * FIREFIGHT_ZONE_RADIUS;
+			p1.y = players[0].y + (real)sin(a1) * FIREFIGHT_ZONE_RADIUS;
+			p1.z = players[0].z + 0.18f;
+			render_debug_line(TRUE, &p0, &p1, &preview_color);
+		}
+	}
 }
 
 void firefight_initialize_for_new_map(
@@ -2016,12 +2810,14 @@ void firefight_initialize_for_new_map(
 	csmemset(&firefight, 0, sizeof(firefight));
 	firefight.encounter_index = NONE;
 	firefight.ally_encounter_index = NONE;
+	firefight.arena_start_surface = NONE;
+	firefight.zone_surface_index = NONE;
 	firefight.zone_flag_index = NONE;
 	firefight.zone_beacon_object = NONE;
 	firefight.health_pack_tag = NONE;
 	firefight.overshield_tag = NONE;
 	firefight.camo_tag = NONE;
-	firefight.rng = 0x5F1E2A91UL;
+	firefight.rng = 0x5F1E2A91UL ^ (system_milliseconds() * 2654435761UL);
 
 	if (!firefight_should_start() || !scenario)
 		return;
@@ -2063,6 +2859,7 @@ void firefight_initialize_for_new_map(
 	firefight.last_countdown_second = 99;
 	firefight.rng ^= (unsigned long)game_difficulty_level_get() * 2654435761UL ^
 		(unsigned long)firefight.spawn_point_count * 40503UL ^ (unsigned long)total_variants * 1337UL;
+	firefight_pick_start_arena();
 
 	platform_log("Firefight: active mode=%s (%d variants: T0=%d T1=%d T2=%d T3=%d; %d ally variants, ally_enc=%ld; %d spawn spots; %d weapons)",
 		firefight_mode_label(),
@@ -2077,13 +2874,13 @@ void firefight_initialize_for_new_map(
 		if (firefight.mode == _firefight_mode_fortress)
 		{
 			snprintf(message, sizeof(message),
-				"FIREFIGHT FORTRESS: Reach your defense spot! Locking in 15s (Lives: %d)",
+				"FIREFIGHT FORTRESS: Pick your defense spot! Locking in 15s (Lives: %d)",
 				(int)firefight.lives);
 		}
 		else if (firefight.mode == _firefight_mode_zone)
 		{
 			snprintf(message, sizeof(message),
-				"DEFEND ZONE: Move to the blue marker! Wave 1 in 18s (Lives: %d)",
+				"DEFEND ZONE: Move to the blue ring! Wave 1 in 18s (Lives: %d)",
 				(int)firefight.lives);
 		}
 		else
@@ -2107,6 +2904,8 @@ void firefight_dispose_from_old_map(
 	csmemset(&firefight, 0, sizeof(firefight));
 	firefight.encounter_index = NONE;
 	firefight.ally_encounter_index = NONE;
+	firefight.arena_start_surface = NONE;
+	firefight.zone_surface_index = NONE;
 	firefight.zone_flag_index = NONE;
 	firefight.zone_beacon_object = NONE;
 }
@@ -2130,9 +2929,20 @@ void firefight_update(
 		firefight_ensure_players_armed();
 		if (firefight.mode == _firefight_mode_zone && !firefight.zone_locked)
 			firefight_pick_defend_zone(FALSE);
+		if (firefight.has_arena_start)
+		{
+			firefight_teleport_players_to(
+				&firefight.arena_start,
+				firefight.zone_locked ? &firefight.zone_center : NULL);
+		}
+		else if (firefight.zone_locked)
+		{
+			firefight_orient_players_toward(&firefight.zone_center);
+		}
 		firefight_reinforce_allies(TRUE);
 		firefight_update_ally_rally_points(TRUE);
 		firefight.next_rally_tick = now + FIREFIGHT_RALLY_INTERVAL_TICKS;
+		firefight.next_ally_log_tick = now + 5 * TICKS_PER_SECOND;
 		firefight.starting_gear_checked = TRUE;
 	}
 
@@ -2146,6 +2956,11 @@ void firefight_update(
 		firefight_update_ally_rally_points(FALSE);
 		firefight_maintain_zone_beacon();
 		firefight.next_rally_tick = now + FIREFIGHT_RALLY_INTERVAL_TICKS;
+	}
+	if (now <= 60 * TICKS_PER_SECOND && now >= firefight.next_ally_log_tick)
+	{
+		firefight_log_ally_movement();
+		firefight.next_ally_log_tick = now + 5 * TICKS_PER_SECOND;
 	}
 
 	if (firefight.phase == _firefight_phase_prep || firefight.phase == _firefight_phase_intermission)
@@ -2288,12 +3103,16 @@ boolean firefight_handle_team_wipe(
 	{
 		players_respawn_at_checkpoint();
 		firefight_ensure_players_armed();
+		if (firefight.zone_locked)
+			firefight_teleport_players_to(&firefight.zone_center, NULL);
+		else if (firefight.has_arena_start)
+			firefight_teleport_players_to(&firefight.arena_start, NULL);
 		snprintf(message, sizeof(message), "TEAM RESPAWN! Lives remaining: %d", (int)firefight.lives);
 		firefight_announce(message);
 		return TRUE;
 	}
 
-	/* out of lives: clean game over and restart at Wave 1 */
+	/* out of lives: clean game over and restart at Wave 1 in a fresh arena */
 	firefight_clear_navpoints();
 	firefight_clear_zone_marker();
 	firefight.zone_locked = FALSE;
@@ -2317,10 +3136,21 @@ boolean firefight_handle_team_wipe(
 	firefight.phase_end_tick = game_time_get() + prep_ticks;
 	firefight.last_countdown_second = 99;
 
+	firefight_pick_start_arena();
 	players_respawn_at_checkpoint();
 	firefight_ensure_players_armed();
 	if (firefight.mode == _firefight_mode_zone)
 		firefight_pick_defend_zone(FALSE);
+	if (firefight.has_arena_start)
+	{
+		firefight_teleport_players_to(
+			&firefight.arena_start,
+			firefight.zone_locked ? &firefight.zone_center : NULL);
+	}
+	else if (firefight.zone_locked)
+	{
+		firefight_orient_players_toward(&firefight.zone_center);
+	}
 	firefight_reinforce_allies(TRUE);
 	firefight_update_ally_rally_points(TRUE);
 	return TRUE;
