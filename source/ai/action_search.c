@@ -46,6 +46,7 @@ symbols in this file:
 #include "scenario/scenario_definitions.h"
 #include "units/units.h"
 #include "math/real_math.h"
+#include "firefight.h" /* port: port/linux/game/firefight.c */
 
 /* ---------- constants */
 
@@ -68,6 +69,9 @@ boolean action_search_setup_target(
 	success = FALSE;
 	match_assert("c:\\halo\\SOURCE\\ai\\action_search.c", 33, state_data);
 	csmemset(state_data, 0, sizeof(struct search_state_data));
+	/* port: keep Firefight allied Marines holding their zone/players instead of pursuing far away */
+	if (firefight_ally_holds_position(actor_index))
+		return FALSE;
 	if (!actor->input.vehicle_passenger)
 	{
 		state_data->pursuit_location.type = 0;
@@ -90,6 +94,9 @@ boolean action_search_setup_pursuit(
 	success = FALSE;
 	match_assert("c:\\halo\\SOURCE\\ai\\action_search.c", 56, state_data);
 	csmemset(state_data, 0, sizeof(struct search_state_data));
+	/* port: keep Firefight allied Marines holding their zone/players instead of pursuing far away */
+	if (firefight_ally_holds_position(actor_index))
+		return FALSE;
 	if (!actor->input.vehicle_passenger &&
 		!actor->meta.swarm &&
 		actor->meta.encounter_index != NONE &&

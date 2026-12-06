@@ -1049,6 +1049,7 @@ enum
 {
 	MAP_KIND_SINGLEPLAYER,
 	MAP_KIND_MULTIPLAYER,
+	MAP_KIND_FIREFIGHT,
 	MAP_KIND_CUSTOM_SINGLEPLAYER,
 	MAP_KIND_CUSTOM_MULTIPLAYER,
 	MAP_KIND_MCC_SINGLEPLAYER,
@@ -1064,7 +1065,7 @@ short ui_widget_port_multiplayer_maps(char const *const **names, short *last_use
 
 static boolean map_kind_singleplayer(short kind)
 {
-	if (kind == MAP_KIND_MCC_SINGLEPLAYER)
+	if (kind == MAP_KIND_MCC_SINGLEPLAYER || kind == MAP_KIND_FIREFIGHT)
 		return TRUE;
 	return kind == MAP_KIND_SINGLEPLAYER || kind == MAP_KIND_CUSTOM_SINGLEPLAYER;
 }
@@ -1437,6 +1438,7 @@ static short map_kind_count(short kind, short multiplayer_map_count)
 	switch (kind)
 	{
 	case MAP_KIND_SINGLEPLAYER:
+	case MAP_KIND_FIREFIGHT:
 		return NUMBER_OF_SINGLE_PLAYER_LEVELS;
 	case MAP_KIND_MULTIPLAYER:
 		return xbox_multiplayer_map_count(multiplayer_map_count);
@@ -1515,6 +1517,11 @@ static void level_row_text(short level, wchar_t *text)
 	string_get("pc\\main_menu\\map_list", campaign.levels[level].available ? level : LEVEL_UNAVAILABLE, text);
 }
 
+static void level_firefight_row_text(short level, wchar_t *text)
+{
+	string_get("pc\\main_menu\\map_list", level, text);
+}
+
 /* "solo map list update" */
 static void level_list_update(struct widget_instance *list)
 {
@@ -1545,11 +1552,12 @@ static void level_list_update(struct widget_instance *list)
 	count = map_kind_count(kind, level_list.map_count);
 	entry = map_kind_rows_update(list, &level_list.first, count,
 		kind == MAP_KIND_SINGLEPLAYER ? level_row_text :
+		kind == MAP_KIND_FIREFIGHT ? level_firefight_row_text :
 		kind == MAP_KIND_MULTIPLAYER ? multiplayer_map_text :
 		kind == MAP_KIND_CUSTOM_SINGLEPLAYER ? custom_campaign_map_text : custom_multiplayer_map_text);
 	if (entry != NONE)
 		level_list.chosen = entry;
-	if (kind != MAP_KIND_SINGLEPLAYER)
+	if (kind != MAP_KIND_SINGLEPLAYER && kind != MAP_KIND_FIREFIGHT)
 	{
 		map_description_show(description, NONE,
 			level_list.chosen < count ? map_kind_display_index(kind, level_list.chosen) : NONE);
@@ -1559,10 +1567,11 @@ static void level_list_update(struct widget_instance *list)
 	map_description_show(description, 0, NONE);
 	campaign.shown_level = level_list.chosen;
 	level = campaign.shown_level;
-	if (!campaign.levels[level].available)
+	if (kind == MAP_KIND_SINGLEPLAYER && !campaign.levels[level].available)
 		level = LEVEL_UNAVAILABLE;
-	level_description(description, "replay_level", level, level == campaign.saved_level,
-		level == LEVEL_UNAVAILABLE ? NULL : campaign.levels[level].finished, NONE);
+	level_description(description, "replay_level", level,
+		kind == MAP_KIND_SINGLEPLAYER && level == campaign.saved_level,
+		kind == MAP_KIND_FIREFIGHT || level == LEVEL_UNAVAILABLE ? NULL : campaign.levels[level].finished, NONE);
 	profile_name_show(description);
 }
 
@@ -1583,8 +1592,19 @@ static boolean level_choose(struct widget_instance *list, short controller)
 	if (map_kind_mcc(level_list.kind))
 		return mcc_solo_choose(controller);
 
-	if (level_list.kind != MAP_KIND_SINGLEPLAYER && (level_list.chosen < 0 || level_list.chosen >= count))
+	if (level_list.kind != MAP_KIND_SINGLEPLAYER && level_list.kind != MAP_KIND_FIREFIGHT &&
+		(level_list.chosen < 0 || level_list.chosen >= count))
 		return campaign_fail();
+	if (level_list.kind == MAP_KIND_FIREFIGHT)
+	{
+		if (level_list.chosen < 0 || level_list.chosen >= NUMBER_OF_SINGLE_PLAYER_LEVELS)
+			return campaign_fail();
+		if (!config_boolean("game.firefight"))
+			config_write("game.firefight", "true");
+		main_set_map_name(main_get_solo_level_name(level_list.chosen));
+		main_defer_map_map_change();
+		return TRUE;
+	}
 	if (level_list.kind == MAP_KIND_MULTIPLAYER || level_list.kind == MAP_KIND_CUSTOM_MULTIPLAYER)
 	{
 		struct player_profile profile;
@@ -1608,6 +1628,8 @@ static boolean level_choose(struct widget_instance *list, short controller)
 	}
 	if (level < 0 || level >= NUMBER_OF_SINGLE_PLAYER_LEVELS || !campaign.levels[level].available)
 		return campaign_fail();
+	if (config_boolean("game.firefight"))
+		config_write("game.firefight", "false");
 	/* (not yet: setting it at the main menu changes map, as the Xbox's has it
 	not) */
 	main_set_map_name(main_get_solo_level_name(level));
@@ -4150,7 +4172,7 @@ static void map_list_update(struct widget_instance *list)
 	}
 	else
 	entry = map_kind_rows_update(list, &map_list.first, count, map_list.step == MAP_STEP_DIFFICULTIES ?
-		map_difficulty_text : kind == MAP_KIND_SINGLEPLAYER ? map_level_text :
+		map_difficulty_text : (kind == MAP_KIND_SINGLEPLAYER || kind == MAP_KIND_FIREFIGHT) ? map_level_text :
 		kind == MAP_KIND_MULTIPLAYER ? multiplayer_map_text :
 		kind == MAP_KIND_CUSTOM_SINGLEPLAYER ? custom_campaign_map_text : custom_multiplayer_map_text);
 	if (entry != NONE)
@@ -4166,7 +4188,7 @@ static void map_list_update(struct widget_instance *list)
 	}
 	/* (the map whose difficulties are listed, else the one chosen) */
 	shown = map_list.step == MAP_STEP_DIFFICULTIES ? map_list.level : map_list.chosen;
-	if (kind == MAP_KIND_SINGLEPLAYER)
+	if (kind == MAP_KIND_SINGLEPLAYER || kind == MAP_KIND_FIREFIGHT)
 	{
 		map_description_show(description, shown, NONE);
 		level_description(description, "replay_level", shown, FALSE, NULL, NONE);
@@ -4197,9 +4219,21 @@ static boolean map_list_choose(struct widget_instance *list, boolean *widget_del
 		return campaign_fail();
 	if (map_list.step == MAP_STEP_DIFFICULTIES)
 	{
-		char const *map_name = map_list.kind == MAP_KIND_SINGLEPLAYER ? main_get_solo_level_name(map_list.level) :
+		char const *map_name = (map_list.kind == MAP_KIND_SINGLEPLAYER || map_list.kind == MAP_KIND_FIREFIGHT) ?
+			main_get_solo_level_name(map_list.level) :
 			custom_map_level_name(map_list.kind, map_list.level);
 
+		/* choosing a map from FIREFIGHT (BETA) enables Firefight automatically;
+		choosing from SINGLEPLAYER leaves it off for normal co-op unless toggled in Server Setup */
+		if (map_list.kind == MAP_KIND_FIREFIGHT)
+		{
+			if (!config_boolean("game.firefight"))
+				config_write("game.firefight", "true");
+		}
+		else if (config_boolean("game.firefight"))
+		{
+			config_write("game.firefight", "false");
+		}
 		/* the co-op game set up, then Server Setup in the gametypes' place */
 		if (!ui_widget_port_cooperative_level_choose(map_name, chosen))
 			return campaign_fail();

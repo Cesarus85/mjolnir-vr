@@ -42,7 +42,11 @@ boolean firefight_ally_guard_point(
 	real_point3d *out_point,
 	long *out_surface_index,
 	real *out_radius);
-/* draws the 3D perimeter ring and beacon for Fortress / Defend Zone (render.c) */
+/* whether actor_index is an allied Firefight Marine that should hold its zone
+or stay near players instead of pursuing hidden stragglers (action_search.c,
+action_uncover.c) */
+boolean firefight_ally_holds_position(long actor_index);
+/* draws the 3D perimeter ring, beacon and enemy spawn beams (render.c) */
 void firefight_render_zone_visual(void);
 /* set up wave pools, spawn points and initial prep phase on map load */
 void firefight_initialize_for_new_map(void);

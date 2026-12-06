@@ -36,8 +36,10 @@ Design constraints:
 #include "ai/path.h"
 #include "ai/props.h"
 #include "cutscene/cinematics.h"
+#include "effects/effects.h"
 #include "game/game.h"
 #include "game/game_allegiance.h"
+#include "game/game_globals.h"
 #include "game/players.h"
 #include "interface/hud.h"
 #include "interface/hud_definitions.h"
@@ -89,6 +91,7 @@ enum
 	FIREFIGHT_MAX_ALLIES = 6,
 	FIREFIGHT_MAX_SPAWN_POINTS = 512,
 	FIREFIGHT_MAX_ACTIVE = 24,
+	FIREFIGHT_MAX_BEAMS = 8,
 	FIREFIGHT_MAX_WEAPONS = 32,
 	FIREFIGHT_MAX_LIVES = 12,
 
@@ -100,13 +103,16 @@ enum
 	FIREFIGHT_RESTART_PREP_TICKS = 8 * TICKS_PER_SECOND,
 	FIREFIGHT_INTERMISSION_TICKS = 10 * TICKS_PER_SECOND,
 	FIREFIGHT_SPAWN_INTERVAL_TICKS = 15,
+	FIREFIGHT_BEAM_TELEGRAPH_TICKS = 24, /* 0.80 s beam charge before enemy materializes */
+	FIREFIGHT_BEAM_DURATION_TICKS = 52,  /* ~1.73 s total slipspace beam effect */
 	FIREFIGHT_AGGRO_INTERVAL_TICKS = 45,
 	FIREFIGHT_RALLY_INTERVAL_TICKS = 30,
-	FIREFIGHT_STUCK_CHECK_TICKS = 150,
-	FIREFIGHT_STUCK_LIMIT_CHECKS = 5,
+	FIREFIGHT_STUCK_CHECK_TICKS = 90,    /* 3 s interval */
+	FIREFIGHT_STUCK_LIMIT_CHECKS = 4,    /* ~12 s stalled -> beam-relocate */
 	FIREFIGHT_NAVPOINT_THRESHOLD = 3,
 	FIREFIGHT_ZONE_RELOCATE_WAVES = 3,
 	FIREFIGHT_ZONE_RING_SEGMENTS = 32,
+	FIREFIGHT_BEAM_RING_SEGMENTS = 16,
 	FIREFIGHT_PATHFINDING_WALKABLE_BIT = 6,
 
 	/* HUD waypoint arrow indices (stock hud_globals->waypoint.arrows) */
@@ -143,8 +149,9 @@ enum
 #define FIREFIGHT_DEFEND_ZONE_MAX_DZ 3.0f
 #define FIREFIGHT_DEFEND_ZONE_MAX_PATH 28.0f
 #define FIREFIGHT_ALLY_GUARD_RADIUS 2.0f
-#define FIREFIGHT_STUCK_MOVE_EPSILON 0.45f
-#define FIREFIGHT_STUCK_PLAYER_DISTANCE 18.0f
+#define FIREFIGHT_STUCK_MOVE_EPSILON 0.60f
+#define FIREFIGHT_STUCK_PLAYER_DISTANCE 16.0f
+#define FIREFIGHT_STUCK_HIDDEN_DISTANCE 7.0f
 #define FIREFIGHT_LOS_FLAGS (FLAG(_collision_test_structure_bit) | FLAG(_collision_test_objects_bit) | \
 	_collision_test_objects_sight_blocking_flags | FLAG(_collision_test_front_facing_surfaces_bit) | \
 	FLAG(_collision_test_back_facing_surfaces_bit))
@@ -167,6 +174,18 @@ struct firefight_enemy
 	boolean nav_marked;
 	byte stuck_checks;
 	real_point3d last_position;
+};
+
+struct firefight_spawn_beam
+{
+	real_point3d position;
+	real facing;
+	long variant_index;
+	short tier;
+	boolean materialized;
+	unsigned long start_ms;
+	long spawn_tick;
+	long end_tick;
 };
 
 struct firefight_ally
@@ -230,9 +249,12 @@ static struct
 	boolean player_was_alive[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 	boolean player_seen[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 
-	/* active wave enemies */
+	/* active wave enemies & incoming Covenant beam-in portals */
 	struct firefight_enemy enemies[FIREFIGHT_MAX_ACTIVE];
 	short enemy_count;
+	struct firefight_spawn_beam beams[FIREFIGHT_MAX_BEAMS];
+	short beam_count;
+	long spawn_effect_tag;
 
 	/* allied UNSC Marines (game.firefight_allies) */
 	struct firefight_ally allies[FIREFIGHT_MAX_ALLIES];
@@ -1922,7 +1944,8 @@ static void firefight_push_aggro(
 			}
 		}
 	}
-	/* keep allied Marines following players and aware of nearby wave enemies */
+	/* keep allied Marines guarding their perimeter and aware of nearby threats only
+	(never alerting them to stragglers hidden far behind hills) */
 	if (firefight.ally_count > 0)
 	{
 		firefight_configure_ally_encounter();
@@ -1930,12 +1953,14 @@ static void firefight_push_aggro(
 		{
 			struct firefight_ally *ally = &firefight.allies[index];
 			struct object_datum *ally_unit = object_try_and_get_and_verify_type(ally->unit_index, _object_mask_unit);
+			struct actor_datum *ally_actor = ally->actor_index != NONE ? actor_get(ally->actor_index) : NULL;
 			long nearest_enemy = NONE;
-			real best_dist_sq = 900.0f; /* 30 world units */
+			real best_dist_sq = 144.0f; /* 12 world units */
 			short e;
 
-			if (!ally_unit || ally->actor_index == NONE)
+			if (!ally_unit || !ally_actor)
 				continue;
+			ally_actor->external_orders.disable_charging = firefight.zone_locked;
 			for (e = 0; e < firefight.enemy_count; e++)
 			{
 				struct object_datum *enemy_unit = object_try_and_get_and_verify_type(
@@ -1945,6 +1970,11 @@ static void firefight_push_aggro(
 				{
 					real dsq = firefight_distance_sq(&ally_unit->object.position, &enemy_unit->object.position);
 
+					if (firefight.zone_locked &&
+						firefight_distance_sq(&firefight.zone_center, &enemy_unit->object.position) > 196.0f)
+					{
+						continue;
+					}
 					if (dsq < best_dist_sq)
 					{
 						best_dist_sq = dsq;
@@ -1978,11 +2008,15 @@ static void firefight_clear_navpoints(
 	}
 }
 
+static short firefight_pending_unmaterialized(
+	void);
+
 static void firefight_update_navpoints(
 	void)
 {
 	boolean show = firefight.phase == _firefight_phase_wave &&
 		firefight.remaining_to_spawn == 0 &&
+		firefight_pending_unmaterialized() == 0 &&
 		firefight.enemy_count > 0 &&
 		firefight.enemy_count <= FIREFIGHT_NAVPOINT_THRESHOLD;
 	short index;
@@ -2249,25 +2283,34 @@ static boolean firefight_pick_spawn_position(
 	return FALSE;
 }
 
-static boolean firefight_spawn_one_enemy(
+static short firefight_pending_unmaterialized(
 	void)
 {
+	short index;
+	short count = 0;
+
+	for (index = 0; index < firefight.beam_count; index++)
+	{
+		if (!firefight.beams[index].materialized)
+			count++;
+	}
+	return count;
+}
+
+static boolean firefight_materialize_enemy(
+	struct firefight_spawn_beam const *beam)
+{
 	struct actor_starting_location location;
-	short tier = 0;
-	long variant_index;
 	long actor_index;
 	struct actor_datum *actor;
 	struct object_datum *unit;
 
 	if (firefight.enemy_count >= FIREFIGHT_MAX_ACTIVE || firefight.encounter_index == NONE)
 		return FALSE;
-	variant_index = firefight_pick_variant_for_wave(firefight.wave, &tier);
-	if (variant_index == NONE)
-		return FALSE;
 
 	csmemset(&location, 0, sizeof(location));
-	if (!firefight_pick_spawn_position(&location.position, &location.facing))
-		return FALSE;
+	location.position = beam->position;
+	location.facing = beam->facing;
 	location.cluster_index = NONE;
 	location.noncombat_sequence_id = NONE;
 	location.default_state = NONE;
@@ -2277,7 +2320,7 @@ static boolean firefight_spawn_one_enemy(
 
 	firefight_configure_encounter();
 	actor_index = actor_place(
-		variant_index,
+		beam->variant_index,
 		firefight.encounter_index,
 		firefight.squad_index,
 		&location,
@@ -2292,13 +2335,27 @@ static boolean firefight_spawn_one_enemy(
 	if (!unit)
 		return FALSE;
 
+	/* play native teleport/respawn flash + sound if the map defines one (also syncs to co-op clients) */
+	if (firefight.spawn_effect_tag != NONE)
+	{
+		effect_new_from_object(
+			firefight.spawn_effect_tag,
+			actor->meta.unit_index,
+			actor->meta.unit_index,
+			NONE,
+			0.0f,
+			0.0f,
+			NULL,
+			NULL);
+	}
+
 	encounter_update_status(firefight.encounter_index);
 	{
 		struct firefight_enemy *slot = &firefight.enemies[firefight.enemy_count++];
 
 		slot->actor_index = actor_index;
 		slot->unit_index = actor->meta.unit_index;
-		slot->tier = tier;
+		slot->tier = beam->tier;
 		slot->nav_marked = FALSE;
 		slot->stuck_checks = 0;
 		slot->last_position = unit->object.position;
@@ -2318,6 +2375,68 @@ static boolean firefight_spawn_one_enemy(
 				actor_handle_unit_effect(actor_index, prop_index, FIREFIGHT_UNIT_EFFECT_MAGIC_SIGHT);
 		}
 	}
+	return TRUE;
+}
+
+static void firefight_update_spawn_beams(
+	long now)
+{
+	short index = 0;
+
+	while (index < firefight.beam_count)
+	{
+		struct firefight_spawn_beam *beam = &firefight.beams[index];
+
+		if (!beam->materialized && now >= beam->spawn_tick)
+		{
+			if (!firefight_materialize_enemy(beam))
+			{
+				firefight.remaining_to_spawn++;
+				firefight.beams[index] = firefight.beams[--firefight.beam_count];
+				continue;
+			}
+			beam->materialized = TRUE;
+		}
+		if (beam->materialized && now >= beam->end_tick)
+		{
+			firefight.beams[index] = firefight.beams[--firefight.beam_count];
+			continue;
+		}
+		index++;
+	}
+}
+
+static boolean firefight_spawn_one_enemy(
+	void)
+{
+	struct firefight_spawn_beam *beam;
+	real_point3d position;
+	real facing = 0.0f;
+	short tier = 0;
+	long variant_index;
+	long now = game_time_get();
+
+	if (firefight.enemy_count + firefight_pending_unmaterialized() >= FIREFIGHT_MAX_ACTIVE ||
+		firefight.beam_count >= FIREFIGHT_MAX_BEAMS ||
+		firefight.encounter_index == NONE)
+	{
+		return FALSE;
+	}
+	variant_index = firefight_pick_variant_for_wave(firefight.wave, &tier);
+	if (variant_index == NONE)
+		return FALSE;
+	if (!firefight_pick_spawn_position(&position, &facing))
+		return FALSE;
+
+	beam = &firefight.beams[firefight.beam_count++];
+	beam->position = position;
+	beam->facing = facing;
+	beam->variant_index = variant_index;
+	beam->tier = tier;
+	beam->materialized = FALSE;
+	beam->start_ms = system_milliseconds();
+	beam->spawn_tick = now + FIREFIGHT_BEAM_TELEGRAPH_TICKS;
+	beam->end_tick = now + FIREFIGHT_BEAM_DURATION_TICKS;
 	return TRUE;
 }
 
@@ -2493,7 +2612,11 @@ static void firefight_check_stuck_enemies(
 	void)
 {
 	real_point3d players[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
-	short player_count = firefight_living_players(players, NULL, HALO_PORT_MAXIMUM_NETWORK_PLAYERS);
+	long player_units[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
+	short player_count = firefight_living_players(players, player_units, HALO_PORT_MAXIMUM_NETWORK_PLAYERS);
+	short remaining_total = (short)(firefight.remaining_to_spawn +
+		firefight_pending_unmaterialized() + firefight.enemy_count);
+	byte limit_checks = remaining_total <= 3 ? 3 : FIREFIGHT_STUCK_LIMIT_CHECKS;
 	short index = 0;
 
 	if (player_count <= 0)
@@ -2512,6 +2635,8 @@ static void firefight_check_stuck_enemies(
 			FIREFIGHT_STUCK_MOVE_EPSILON * FIREFIGHT_STUCK_MOVE_EPSILON)
 		{
 			real min_player_sq = 1e30f;
+			long nearest_unit = player_units[0];
+			boolean hidden_from_all = TRUE;
 			short p;
 
 			for (p = 0; p < player_count; p++)
@@ -2519,14 +2644,37 @@ static void firefight_check_stuck_enemies(
 				real dsq = firefight_distance_sq(&unit->object.position, &players[p]);
 
 				if (dsq < min_player_sq)
+				{
 					min_player_sq = dsq;
+					nearest_unit = player_units[p];
+				}
+				if (hidden_from_all && !firefight_line_blocked(&players[p], &unit->object.position))
+					hidden_from_all = FALSE;
 			}
-			if (min_player_sq > FIREFIGHT_STUCK_PLAYER_DISTANCE * FIREFIGHT_STUCK_PLAYER_DISTANCE)
+			if (min_player_sq > FIREFIGHT_STUCK_PLAYER_DISTANCE * FIREFIGHT_STUCK_PLAYER_DISTANCE ||
+				(hidden_from_all &&
+					min_player_sq > FIREFIGHT_STUCK_HIDDEN_DISTANCE * FIREFIGHT_STUCK_HIDDEN_DISTANCE))
 			{
 				enemy->stuck_checks++;
-				if (enemy->stuck_checks >= FIREFIGHT_STUCK_LIMIT_CHECKS)
+				if (enemy->stuck_checks == 2 && enemy->actor_index != NONE)
 				{
-					/* relocate a hopelessly stuck straggler by respawning it */
+					/* wake-up nudge before relocating */
+					struct actor_datum *actor = actor_get(enemy->actor_index);
+					long prop_index = prop_get_base_by_unit_index(enemy->actor_index, nearest_unit, TRUE, FALSE);
+
+					actor_set_active(enemy->actor_index, TRUE);
+					actor_set_dormant(enemy->actor_index, FALSE);
+					if (actor)
+					{
+						actor->external_orders.disable_charging = FALSE;
+						actor->emotions.forced_to_charge = TRUE;
+					}
+					if (prop_index != NONE)
+						actor_handle_unit_effect(enemy->actor_index, prop_index, FIREFIGHT_UNIT_EFFECT_MAGIC_SIGHT);
+				}
+				if (enemy->stuck_checks >= limit_checks)
+				{
+					/* relocate a hopelessly stuck or hill-trapped straggler via fresh beam-in */
 					if (enemy->nav_marked)
 						hud_deactivate_team_nav_point_with_object(_game_team_player, enemy->unit_index);
 					if (enemy->actor_index != NONE)
@@ -2534,8 +2682,8 @@ static void firefight_check_stuck_enemies(
 					object_delete(enemy->unit_index);
 					firefight.enemies[index] = firefight.enemies[--firefight.enemy_count];
 					firefight.remaining_to_spawn++;
-					platform_log("Firefight: relocated stuck enemy (remaining to spawn %d)",
-						(int)firefight.remaining_to_spawn);
+					platform_log("Firefight: relocated stuck enemy (dist=%.1fwu hidden=%d remaining=%d)",
+						(real)sqrt(min_player_sq), (int)hidden_from_all, (int)firefight.remaining_to_spawn);
 					continue;
 				}
 			}
@@ -2691,6 +2839,150 @@ boolean firefight_ally_guard_point(
 	return FALSE;
 }
 
+boolean firefight_ally_holds_position(
+	long actor_index)
+{
+	short index;
+
+	if (!firefight.active || actor_index == NONE)
+		return FALSE;
+	for (index = 0; index < firefight.ally_count; index++)
+	{
+		if (firefight.allies[index].actor_index == actor_index)
+		{
+			struct object_datum *unit;
+
+			if (firefight.zone_locked)
+				return TRUE;
+			if (!firefight.allies[index].rally_valid)
+				return FALSE;
+			unit = object_try_and_get_and_verify_type(firefight.allies[index].unit_index, _object_mask_unit);
+			return unit != NULL &&
+				firefight_distance_sq(&unit->object.position, &firefight.allies[index].rally_point) > 36.0f;
+		}
+	}
+	return FALSE;
+}
+
+static void firefight_render_spawn_beams(
+	void)
+{
+	unsigned long now_ms = system_milliseconds();
+	short b;
+
+	for (b = 0; b < firefight.beam_count; b++)
+	{
+		struct firefight_spawn_beam const *beam = &firefight.beams[b];
+		real elapsed = (real)(now_ms - beam->start_ms) * 0.001f;
+		real charge, fade, burst;
+		real portal_r, w_out, w_in;
+		real_argb_color outer_col, core_col, ring_col, outline_col;
+		real_point3d base = beam->position;
+		real_point3d top = beam->position;
+		short seg;
+
+		if (elapsed < 0.0f || elapsed > 2.2f)
+			continue;
+		charge = PIN(elapsed / 0.80f, 0.0f, 1.0f);
+		fade = elapsed <= 0.85f ? 1.0f : PIN(1.0f - (elapsed - 0.85f) / 0.88f, 0.0f, 1.0f);
+		if (fade <= 0.02f)
+			continue;
+		burst = MAX(0.0f, 1.0f - (real)fabs(elapsed - 0.82f) * 5.0f);
+
+		portal_r = (0.20f + 1.15f * charge + 0.30f * burst) * fade;
+		w_out = (0.12f + 0.42f * charge + 0.25f * burst) * fade;
+		w_in = (0.05f + 0.12f * charge + 0.14f * burst) * fade;
+
+		outer_col.alpha = (0.22f + 0.22f * burst) * fade;
+		outer_col.red = 0.58f + 0.30f * burst;
+		outer_col.green = 0.16f + 0.45f * burst;
+		outer_col.blue = 1.0f;
+
+		core_col.alpha = (0.46f + 0.32f * burst) * fade;
+		core_col.red = 0.90f;
+		core_col.green = 0.78f + 0.20f * burst;
+		core_col.blue = 1.0f;
+
+		ring_col.alpha = (0.28f + 0.26f * burst) * fade;
+		ring_col.red = 0.72f;
+		ring_col.green = 0.22f + 0.45f * burst;
+		ring_col.blue = 1.0f;
+
+		outline_col.alpha = 1.0f;
+		outline_col.red = (0.88f + 0.12f * burst) * fade;
+		outline_col.green = (0.48f + 0.48f * burst) * fade;
+		outline_col.blue = 1.0f * fade;
+
+		/* ground slipspace portal collar */
+		for (seg = 0; seg < FIREFIGHT_BEAM_RING_SEGMENTS; seg++)
+		{
+			real a0 = (real)seg * (_pi * 2.0f / (real)FIREFIGHT_BEAM_RING_SEGMENTS);
+			real a1 = (real)((seg + 1) % FIREFIGHT_BEAM_RING_SEGMENTS) *
+				(_pi * 2.0f / (real)FIREFIGHT_BEAM_RING_SEGMENTS);
+			real_point3d b0, b1, t0, t1;
+
+			b0.x = base.x + (real)cos(a0) * portal_r;
+			b0.y = base.y + (real)sin(a0) * portal_r;
+			b0.z = base.z + 0.10f;
+			b1.x = base.x + (real)cos(a1) * portal_r;
+			b1.y = base.y + (real)sin(a1) * portal_r;
+			b1.z = base.z + 0.10f;
+			t0 = b0;
+			t1 = b1;
+			t0.z += 0.45f * fade;
+			t1.z += 0.45f * fade;
+			render_debug_quadrilateral(TRUE, &b0, &b1, &t1, &t0, &ring_col);
+			render_debug_line(TRUE, &b0, &b1, &outline_col);
+		}
+
+		/* descending energy ring during the 0.80 s telegraph */
+		if (elapsed < 0.85f)
+		{
+			real drop_z = base.z + 0.35f + (1.0f - charge) * 13.5f;
+			real drop_r = portal_r * 0.85f;
+
+			for (seg = 0; seg < FIREFIGHT_BEAM_RING_SEGMENTS; seg++)
+			{
+				real a0 = (real)seg * (_pi * 2.0f / (real)FIREFIGHT_BEAM_RING_SEGMENTS);
+				real a1 = (real)((seg + 1) % FIREFIGHT_BEAM_RING_SEGMENTS) *
+					(_pi * 2.0f / (real)FIREFIGHT_BEAM_RING_SEGMENTS);
+				real_point3d d0, d1;
+
+				d0.x = base.x + (real)cos(a0) * drop_r;
+				d0.y = base.y + (real)sin(a0) * drop_r;
+				d0.z = drop_z;
+				d1.x = base.x + (real)cos(a1) * drop_r;
+				d1.y = base.y + (real)sin(a1) * drop_r;
+				d1.z = drop_z;
+				render_debug_line(TRUE, &d0, &d1, &outline_col);
+			}
+		}
+
+		/* vertical sky-to-ground Covenant slipspace column */
+		base.z += 0.10f;
+		top.z += 18.0f;
+		{
+			real_point3d p0, p1, p2, p3;
+
+			p0 = base; p1 = base; p2 = top; p3 = top;
+			p0.x -= w_out; p1.x += w_out; p2.x += w_out; p3.x -= w_out;
+			render_debug_quadrilateral(TRUE, &p0, &p1, &p2, &p3, &outer_col);
+			p0 = base; p1 = base; p2 = top; p3 = top;
+			p0.y -= w_out; p1.y += w_out; p2.y += w_out; p3.y -= w_out;
+			render_debug_quadrilateral(TRUE, &p0, &p1, &p2, &p3, &outer_col);
+
+			p0 = base; p1 = base; p2 = top; p3 = top;
+			p0.x -= w_in; p1.x += w_in; p2.x += w_in; p3.x -= w_in;
+			render_debug_quadrilateral(TRUE, &p0, &p1, &p2, &p3, &core_col);
+			p0 = base; p1 = base; p2 = top; p3 = top;
+			p0.y -= w_in; p1.y += w_in; p2.y += w_in; p3.y -= w_in;
+			render_debug_quadrilateral(TRUE, &p0, &p1, &p2, &p3, &core_col);
+
+			render_debug_line(TRUE, &base, &top, &outline_col);
+		}
+	}
+}
+
 void firefight_render_zone_visual(
 	void)
 {
@@ -2699,6 +2991,7 @@ void firefight_render_zone_visual(
 
 	if (!firefight.active)
 		return;
+	firefight_render_spawn_beams();
 	pulse = 0.80f + 0.20f * (real)sin((real)(system_milliseconds() % 6283UL) * 0.003f);
 
 	if (firefight.zone_locked && firefight.zone_ring_valid)
@@ -2817,10 +3110,25 @@ void firefight_initialize_for_new_map(
 	firefight.health_pack_tag = NONE;
 	firefight.overshield_tag = NONE;
 	firefight.camo_tag = NONE;
+	firefight.spawn_effect_tag = NONE;
 	firefight.rng = 0x5F1E2A91UL ^ (system_milliseconds() * 2654435761UL);
 
 	if (!firefight_should_start() || !scenario)
 		return;
+
+	/* discover the map's native respawn/teleport flash effect (replicates to co-op clients) */
+	{
+		struct game_globals *globals = scenario_get_game_globals();
+
+		if (globals && globals->player_information.count > 0)
+		{
+			struct game_globals_player_information *pi = TAG_BLOCK_GET_ELEMENT(
+				&globals->player_information, 0, struct game_globals_player_information);
+
+			if (pi && pi->coop_respawn_effect.index != NONE)
+				firefight.spawn_effect_tag = pi->coop_respawn_effect.index;
+		}
+	}
 
 	/* establish player <-> human alliance that mission scripts normally set
 	(hs_update is held back in Firefight), so human encounters are recognized
@@ -2908,6 +3216,7 @@ void firefight_dispose_from_old_map(
 	firefight.zone_surface_index = NONE;
 	firefight.zone_flag_index = NONE;
 	firefight.zone_beacon_object = NONE;
+	firefight.spawn_effect_tag = NONE;
 }
 
 void firefight_update(
@@ -2949,6 +3258,7 @@ void firefight_update(
 	firefight_track_player_deaths();
 	firefight_prune_allies();
 	firefight_prune_enemies();
+	firefight_update_spawn_beams(now);
 	firefight_update_navpoints();
 
 	if (now >= firefight.next_rally_tick)
@@ -3008,11 +3318,12 @@ void firefight_update(
 
 	if (firefight.phase == _firefight_phase_wave)
 	{
+		short pending = firefight_pending_unmaterialized();
 		short remaining_total;
 
 		/* staggered spawning up to the VR-friendly active cap */
 		if (firefight.remaining_to_spawn > 0 &&
-			firefight.enemy_count < firefight.max_active &&
+			firefight.enemy_count + pending < firefight.max_active &&
 			now >= firefight.next_spawn_tick)
 		{
 			if (firefight_spawn_one_enemy())
@@ -3027,14 +3338,15 @@ void firefight_update(
 			firefight.next_aggro_tick = now + FIREFIGHT_AGGRO_INTERVAL_TICKS;
 		}
 
-		/* relocate enemies stuck far away */
+		/* relocate enemies stuck far away or stalled behind hills */
 		if (now >= firefight.next_stuck_tick)
 		{
 			firefight_check_stuck_enemies();
 			firefight.next_stuck_tick = now + FIREFIGHT_STUCK_CHECK_TICKS;
 		}
 
-		remaining_total = (short)(firefight.remaining_to_spawn + firefight.enemy_count);
+		remaining_total = (short)(firefight.remaining_to_spawn +
+			firefight_pending_unmaterialized() + firefight.enemy_count);
 		if (remaining_total == 0)
 		{
 			char message[160];
@@ -3118,6 +3430,7 @@ boolean firefight_handle_team_wipe(
 	firefight.zone_locked = FALSE;
 	ai_erase(NONE, NONE, NONE, FALSE);
 	firefight.enemy_count = 0;
+	firefight.beam_count = 0;
 	firefight.ally_count = 0;
 	firefight.remaining_to_spawn = 0;
 	snprintf(message, sizeof(message),

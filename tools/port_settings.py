@@ -2436,7 +2436,9 @@ def _map_kind() -> list:
                       ("header_bounds", "7 -6 19 0"), ("footer_bounds", "7 238 19 244")],
                      ['<on event="left_mouse" run="mouse spinner 1wide click"/>'])
     lines += _strings("main_menu/new_select/var_map_kinds",
-                      ["SINGLEPLAYER", "MULTIPLAYER", "CUSTOM SINGLEPLAYER", "CUSTOM MULTIPLAYER", "MCC SINGLEPLAYER", "MCC MULTIPLAYER"])
+                      ["SINGLEPLAYER", "MULTIPLAYER", "FIREFIGHT (BETA)",
+                       "CUSTOM SINGLEPLAYER", "CUSTOM MULTIPLAYER",
+                       "MCC SINGLEPLAYER", "MCC MULTIPLAYER"])
     for name, top, height in (("name", 204, 54), ("help", 270, 124)):
         lines += _widget(f"main_menu/new_select/mcc_folder_{name}",
                          [("type", "text"), ("controller", 1), ("left", 417), ("top", top),

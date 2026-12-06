@@ -151,10 +151,15 @@ action_fight_perform(
 				{
 					real dist_sq = distance_squared3d(&actor->input.position.body_position, &rally_point);
 
-					if (dist_sq > (rally_radius + 2.5f) * (rally_radius + 2.5f))
+					if (dist_sq > (rally_radius + 1.2f) * (rally_radius + 1.2f))
+					{
+						actor->orders.move.override_movement_type = _actor_movement_type_combat;
 						actor_move_to_point(actor_index, &rally_point, rally_surface, NONE);
+					}
 					else
+					{
 						actor_move_halt(actor_index);
+					}
 					goto update_unreachable;
 				}
 			}
