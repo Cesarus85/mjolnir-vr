@@ -4735,6 +4735,9 @@ static char const *const server_settings_gametype_rows[] =
 
 /* the most players a co-op game hosted starts with (maximum_players') */
 #define COOPERATIVE_DEFAULT_PLAYERS 16
+#define FIREFIGHT_MAX_PLAYERS 8
+#define FIREFIGHT_MAX_PLAYERS_INDEX 2     /* maximum_players[0..2] = { 2, 4, 8 } */
+#define FIREFIGHT_DEFAULT_PLAYERS_INDEX 1 /* 4-player classic Firefight squad */
 /* Server Setup's help for co-op's options' rows (CO-OP OPTIONS, VOICE AND
 VOTING), PASSWORD's and MAP SHARING's (its help_strings,
 tools/port_settings.py) */
@@ -4856,7 +4859,16 @@ static boolean server_settings_initialize(struct widget_instance *list)
 		ustrncpy(multiplayer.game_name, profile.player_name, NUMBEROF(multiplayer.game_name) - 1);
 	}
 	if (spinner)
-		spinner->parameters.list.selected_index = *server_settings_maximum_players_index();
+	{
+		short *slot = server_settings_maximum_players_index();
+
+		if (hosting_cooperative() && config_boolean("game.firefight") &&
+			*slot > FIREFIGHT_MAX_PLAYERS_INDEX)
+		{
+			*slot = FIREFIGHT_DEFAULT_PLAYERS_INDEX;
+		}
+		spinner->parameters.list.selected_index = *slot;
+	}
 	/* (PUBLIC or PRIVATE: this game's; the screen is made again on coming
 	back from an option's screen) */
 	if ((spinner = named(list, "listing_spinner", 0)) != NULL)
@@ -4958,8 +4970,28 @@ static void server_settings_update(struct widget_instance *list)
 	char text[TEXT_FIELD_LENGTH];
 
 	if (spinner)
-		*server_settings_maximum_players_index() = (short)PIN(spinner->parameters.list.selected_index, 0,
-			NUMBEROF(maximum_players) - 1);
+	{
+		short *slot = server_settings_maximum_players_index();
+		short prev = *slot;
+		short sel = (short)PIN(spinner->parameters.list.selected_index, 0,
+			(short)NUMBEROF(maximum_players) - 1);
+
+		if (hosting_cooperative() && config_boolean("game.firefight") &&
+			sel > FIREFIGHT_MAX_PLAYERS_INDEX)
+		{
+			if (prev <= FIREFIGHT_MAX_PLAYERS_INDEX)
+			{
+				sel = (prev == 0 && sel == (short)NUMBEROF(maximum_players) - 1) ?
+					FIREFIGHT_MAX_PLAYERS_INDEX : 0;
+			}
+			else
+			{
+				sel = FIREFIGHT_DEFAULT_PLAYERS_INDEX;
+			}
+			spinner->parameters.list.selected_index = sel;
+		}
+		*slot = sel;
+	}
 	wide_to_text(multiplayer.game_name, text, sizeof(text));
 	text_field_show(named(list, "server_name_value", 0), text, text_field_editing(row));
 	if (multiplayer.mode != _multiplayer_mode_host_internet)
@@ -4997,7 +5029,21 @@ static void server_settings_update(struct widget_instance *list)
 				boolean ff = ff_idx != 0;
 
 				if (ff != (config_boolean("game.firefight") != 0))
+				{
 					config_write("game.firefight", ff ? "true" : "false");
+					if (ff)
+					{
+						short *slot = server_settings_maximum_players_index();
+						struct widget_instance *max_spinner = named(list, "max_players_spinner", 0);
+
+						if (*slot > FIREFIGHT_MAX_PLAYERS_INDEX)
+						{
+							*slot = FIREFIGHT_DEFAULT_PLAYERS_INDEX;
+							if (max_spinner)
+								max_spinner->parameters.list.selected_index = *slot;
+						}
+					}
+				}
 				if (ff)
 				{
 					char const *wanted_mode = server_firefight_mode_values[ff_idx];
@@ -5154,10 +5200,14 @@ void ui_widget_port_cooperative_settings_apply(void)
 
 static boolean server_start(void)
 {
+	long max_players;
+
 	if (text_field_editing(NULL))
 		text_field_end(TRUE);
-	network_game_server_port_set_settings(multiplayer.game_name,
-		maximum_players[PIN(*server_settings_maximum_players_index(), 0, NUMBEROF(maximum_players) - 1)]);
+	max_players = maximum_players[PIN(*server_settings_maximum_players_index(), 0, NUMBEROF(maximum_players) - 1)];
+	if (hosting_cooperative() && config_boolean("game.firefight") && max_players > FIREFIGHT_MAX_PLAYERS)
+		max_players = FIREFIGHT_MAX_PLAYERS;
+	network_game_server_port_set_settings(multiplayer.game_name, max_players);
 	/* (its listing's password: a PUBLIC internet game's, else none) */
 	p2p_set_hosting_password(multiplayer.mode == _multiplayer_mode_host_internet && !server_settings_private() ?
 		multiplayer.game_password : NULL);

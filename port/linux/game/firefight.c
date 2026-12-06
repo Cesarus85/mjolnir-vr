@@ -35,6 +35,7 @@ Design constraints:
 #include "ai/encounters.h"
 #include "ai/path.h"
 #include "ai/props.h"
+#include "camera/observer.h"
 #include "cutscene/cinematics.h"
 #include "effects/effects.h"
 #include "game/game.h"
@@ -123,6 +124,7 @@ enum
 	FIREFIGHT_MAX_SUPPLY_PACKS = 8,
 	FIREFIGHT_MAX_SCORE_RECORDS = 64,
 	FIREFIGHT_MAX_LIVES = 12,
+	FIREFIGHT_MAX_COOP_PLAYERS = 8,
 
 	/* UNSC drop-beam visual styles */
 	_firefight_fx_supply = 0,
@@ -2507,11 +2509,19 @@ static void firefight_teleport_players_to(
 		if (biped_fix_position(player->unit_index, NONE, &spot, &safe_spot, 2.0f, FALSE, TRUE, TRUE) &&
 			!firefight_point_in_bsp_switch(&safe_spot))
 		{
-			player_teleport(iterator.datum_index, NONE, &safe_spot);
+			if (player_teleport(iterator.datum_index, NONE, &safe_spot) &&
+				player->local_player_index != NONE)
+			{
+				observer_obsolete_position(player->local_player_index);
+			}
 		}
 		else if (unit->object.location.cluster_index == NONE && !firefight_point_in_bsp_switch(&spot))
 		{
-			player_teleport(iterator.datum_index, NONE, &spot);
+			if (player_teleport(iterator.datum_index, NONE, &spot) &&
+				player->local_player_index != NONE)
+			{
+				observer_obsolete_position(player->local_player_index);
+			}
 		}
 		slot++;
 	}
@@ -3932,7 +3942,8 @@ static void firefight_ensure_players_armed(
 static void firefight_start_wave(
 	void)
 {
-	short players = firefight_total_players();
+	short players = MIN(firefight_total_players(), (short)FIREFIGHT_MAX_COOP_PLAYERS);
+	short ally_bonus = (short)(firefight.ally_count / 2);
 	short total;
 	short kind = firefight_wave_kind_for(firefight.wave);
 	char message[160];
@@ -3943,14 +3954,14 @@ static void firefight_start_wave(
 	firefight.zone_abandoned = FALSE;
 	firefight.zone_abandon_ticks = 0;
 	firefight.last_abandon_second = 99;
-	total = (short)(6 + firefight.wave * 3 + (players - 1) * 3);
+	total = (short)(6 + firefight.wave * 3 + (players - 1) * 3 + ally_bonus);
 	if (kind == _firefight_wave_swarm)
 		total = (short)((total * 5) / 4);
 	else if (kind == _firefight_wave_strike)
 		total = (short)((total * 85) / 100);
 	total = PIN(total, 6, 52);
 	firefight.remaining_to_spawn = total;
-	firefight.max_active = (short)PIN(10 + players * 2, 10, 18);
+	firefight.max_active = (short)PIN(10 + players * 2 + (firefight.ally_count / 3), 10, 20);
 	firefight.spawn_interval_ticks = kind == _firefight_wave_swarm ?
 		FIREFIGHT_SWARM_SPAWN_INTERVAL_TICKS : FIREFIGHT_SPAWN_INTERVAL_TICKS;
 	firefight.last_remaining_announced = total + 1;
@@ -5821,26 +5832,31 @@ void firefight_update(
 	if (cinematic_in_progress())
 		cinematic_stop();
 
-	if (!firefight.starting_gear_checked && now >= 2)
+	if (!firefight.starting_gear_checked)
 	{
-		firefight_ensure_players_armed();
-		if (firefight.mode == _firefight_mode_zone && !firefight.zone_locked)
-			firefight_pick_defend_zone(FALSE);
-		if (firefight.has_arena_start)
+		real_point3d first_player[1];
+
+		if (firefight_living_players(first_player, NULL, 1) > 0)
 		{
-			firefight_teleport_players_to(
-				&firefight.arena_start,
-				firefight.zone_locked ? &firefight.zone_center : NULL);
+			firefight_ensure_players_armed();
+			if (firefight.mode == _firefight_mode_zone && !firefight.zone_locked)
+				firefight_pick_defend_zone(FALSE);
+			if (firefight.has_arena_start)
+			{
+				firefight_teleport_players_to(
+					&firefight.arena_start,
+					firefight.zone_locked ? &firefight.zone_center : NULL);
+			}
+			else if (firefight.zone_locked)
+			{
+				firefight_orient_players_toward(&firefight.zone_center);
+			}
+			firefight_reinforce_allies(TRUE);
+			firefight_update_ally_rally_points(TRUE);
+			firefight.next_rally_tick = now + FIREFIGHT_RALLY_INTERVAL_TICKS;
+			firefight.next_ally_log_tick = now + 5 * TICKS_PER_SECOND;
+			firefight.starting_gear_checked = TRUE;
 		}
-		else if (firefight.zone_locked)
-		{
-			firefight_orient_players_toward(&firefight.zone_center);
-		}
-		firefight_reinforce_allies(TRUE);
-		firefight_update_ally_rally_points(TRUE);
-		firefight.next_rally_tick = now + FIREFIGHT_RALLY_INTERVAL_TICKS;
-		firefight.next_ally_log_tick = now + 5 * TICKS_PER_SECOND;
-		firefight.starting_gear_checked = TRUE;
 	}
 
 	if (firefight.phase == _firefight_phase_game_over)
