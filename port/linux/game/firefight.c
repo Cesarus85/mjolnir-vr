@@ -2703,36 +2703,39 @@ static void firefight_lock_fortress_at_players(
 	firefight_announce("FORTRESS LOCKED! Hold the marked perimeter!");
 }
 
-static void firefight_reinforce_allies(
+static short firefight_reinforce_allies_up_to(
+	short cap,
 	boolean announce)
 {
 	real_point3d players[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
 	short player_count;
 	short desired;
+	short target;
 	short spawned = 0;
 
 	firefight_prune_allies();
 	desired = (short)PIN(config_integer("game.firefight_allies"), 0, FIREFIGHT_MAX_ALLIES);
 	firefight.last_desired_allies = desired;
-	if (desired <= firefight.ally_count)
-		return;
+	target = MIN(desired, cap);
+	if (target <= firefight.ally_count)
+		return 0;
 	if (firefight.ally_variant_count <= 0 || firefight.ally_encounter_index == NONE)
 	{
 		platform_log("Firefight: cannot spawn %d allies (variants=%d, ally_enc=%ld)",
-			(int)desired, (int)firefight.ally_variant_count, (long)firefight.ally_encounter_index);
+			(int)target, (int)firefight.ally_variant_count, (long)firefight.ally_encounter_index);
 		if (announce && !firefight.no_allies_notified)
 		{
 			firefight.no_allies_notified = TRUE;
 			firefight_announce("No allied units on this map (solo Spartan defense)");
 		}
-		return;
+		return 0;
 	}
 	player_count = firefight_living_players(players, NULL, HALO_PORT_MAXIMUM_NETWORK_PLAYERS);
 	if (!firefight.zone_locked && player_count <= 0)
-		return;
+		return 0;
 
 	firefight_configure_ally_encounter();
-	while (firefight.ally_count < desired)
+	while (firefight.ally_count < target)
 	{
 		struct actor_starting_location location;
 		/* Sentinels use 3D flight and can snag on narrow indoor doorways during
@@ -2836,6 +2839,13 @@ static void firefight_reinforce_allies(
 			firefight_announce(message);
 		}
 	}
+	return spawned;
+}
+
+static void firefight_reinforce_allies(
+	boolean announce)
+{
+	firefight_reinforce_allies_up_to(FIREFIGHT_MAX_ALLIES, announce);
 }
 
 static void firefight_push_aggro(
@@ -5371,6 +5381,164 @@ void firefight_update(
 	}
 }
 
+/* pushes enemies camping the respawn spot back into the active wave's spawn queue
+so a team wipe never traps players in an instant spawn-death loop while keeping all
+wave kills intact */
+static void firefight_push_back_spawn_campers(
+	real_point3d const *respawn_anchor)
+{
+	real const clear_r_sq = 12.5f * 12.5f;
+	long now = game_time_get();
+	short index = 0;
+	short pushed = 0;
+
+	/* cancel any in-flight Covenant beams and put unmaterialized enemies back in queue */
+	for (index = 0; index < firefight.beam_count; index++)
+	{
+		if (!firefight.beams[index].materialized)
+			firefight.remaining_to_spawn++;
+	}
+	firefight.beam_count = 0;
+
+	if (respawn_anchor)
+	{
+		index = 0;
+		while (index < firefight.enemy_count)
+		{
+			struct firefight_enemy *enemy = &firefight.enemies[index];
+			struct object_datum *unit = object_try_and_get_and_verify_type(
+				enemy->unit_index, _object_mask_unit);
+
+			if (unit && !TEST_FLAG(unit->object.damage_flags, _object_dead_bit) &&
+				firefight_distance_sq(&unit->object.position, respawn_anchor) <= clear_r_sq)
+			{
+				if (enemy->nav_marked)
+					hud_deactivate_team_nav_point_with_object(_game_team_player, enemy->unit_index);
+				object_delete(enemy->unit_index);
+				firefight.enemies[index] = firefight.enemies[--firefight.enemy_count];
+				firefight.remaining_to_spawn++;
+				pushed++;
+				continue;
+			}
+			index++;
+		}
+		/* also clear untracked Carrier-burst Infection Forms swarming the respawn spot */
+		if (firefight.encounter_index != NONE)
+		{
+			struct data_iterator actor_iter;
+			struct actor_datum *actor;
+
+			data_iterator_new(&actor_iter, actor_data);
+			while ((actor = (struct actor_datum *)data_iterator_next(&actor_iter)) != NULL)
+			{
+				long unit_index;
+
+				if (!actor->meta.swarm || actor->meta.encounter_index != firefight.encounter_index)
+					continue;
+				unit_index = actor->meta.swarm_unit_index;
+				while (unit_index != NONE)
+				{
+					struct object_datum *unit = object_try_and_get_and_verify_type(
+						unit_index, _object_mask_unit);
+					long next_unit;
+
+					if (!unit)
+						break;
+					next_unit = ((struct unit_datum *)unit)->unit.swarm_next_unit_index;
+					if (!TEST_FLAG(unit->object.damage_flags, _object_dead_bit) &&
+						firefight_distance_sq(&unit->object.position, respawn_anchor) <= clear_r_sq)
+					{
+						object_delete(unit_index);
+					}
+					unit_index = next_unit;
+				}
+			}
+		}
+	}
+
+	/* 3.5-second Second Wind breather before enemies re-beam in from the outer perimeter */
+	firefight.next_spawn_tick = now + (3 * TICKS_PER_SECOND + 15);
+	firefight.next_aggro_tick = now + (3 * TICKS_PER_SECOND);
+	firefight.next_stuck_tick = now + (6 * TICKS_PER_SECOND);
+	firefight.zone_breached = FALSE;
+	firefight.zone_breach_count = 0;
+	if (pushed > 0)
+	{
+		platform_log("Firefight: Second Wind pushed %d nearby enemies back into wave queue (3.5s breather)",
+			(int)pushed);
+	}
+}
+
+/* grants full health, native Halo Overshield, and emergency ammo/grenade floor on team respawn */
+static void firefight_grant_respawn_protection(
+	void)
+{
+	struct data_iterator iterator;
+	struct player_datum *player;
+
+	data_iterator_new(&iterator, player_data);
+	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct unit_datum *unit;
+		short w;
+
+		if (player->unit_index == NONE || player->quit_out_of_game)
+			continue;
+		unit = (struct unit_datum *)object_try_and_get_and_verify_type(player->unit_index, _object_mask_unit);
+		if (!unit || TEST_FLAG(unit->object.damage_flags, _object_dead_bit))
+			continue;
+		unit->object.body_vitality = 1.0f;
+		object_double_charge_shield(player->unit_index);
+		firefight_add_fx_beam(&unit->object.position, _firefight_fx_ally, 1600UL, 12.0f);
+
+		/* ensure carried weapons are never dry on respawn */
+		for (w = 0; w < MAXIMUM_WEAPONS_PER_UNIT; w++)
+		{
+			long w_index = unit->unit.weapon_object_indices[w];
+			struct weapon_datum *weapon;
+			struct weapon_definition *wdef;
+
+			if (w_index == NONE)
+				continue;
+			weapon = (struct weapon_datum *)object_try_and_get_and_verify_type(w_index, _object_mask_weapon);
+			if (!weapon)
+				continue;
+			wdef = weapon_definition_get(weapon->definition_index);
+			if (!wdef)
+				continue;
+			if (wdef->weapon.magazines.count > 0)
+			{
+				struct weapon_magazine_definition *mdef = TAG_BLOCK_GET_ELEMENT(
+					&wdef->weapon.magazines, 0, struct weapon_magazine_definition);
+
+				if (mdef && mdef->rounds_total_maximum > 0)
+				{
+					short max_total = mdef->rounds_total_maximum;
+					short max_loaded = MAX(mdef->rounds_loaded_maximum, (short)1);
+					short min_floor = (short)MIN(max_total, MAX(max_loaded * 2, (max_total * 35) / 100));
+
+					if (weapon->weapon.magazines[0].rounds_total < min_floor)
+						weapon->weapon.magazines[0].rounds_total = min_floor;
+					if (weapon->weapon.magazines[0].rounds_loaded <= 0 &&
+						weapon->weapon.magazines[0].rounds_total > 0)
+					{
+						short load = MIN(max_loaded, weapon->weapon.magazines[0].rounds_total);
+
+						weapon->weapon.magazines[0].rounds_loaded = load;
+						weapon->weapon.magazines[0].rounds_total =
+							(short)(weapon->weapon.magazines[0].rounds_total - load);
+					}
+					continue;
+				}
+			}
+			if (weapon->weapon.age > 0.55f)
+				weapon->weapon.age = 0.55f;
+		}
+		if (unit->unit.grenade_counts[0] < 1)
+			unit->unit.grenade_counts[0] = 1;
+	}
+}
+
 boolean firefight_handle_team_wipe(
 	void)
 {
@@ -5386,13 +5554,64 @@ boolean firefight_handle_team_wipe(
 
 	if (firefight.lives > 0)
 	{
+		real_point3d anchor;
+		boolean has_anchor = FALSE;
+		short desired_allies;
+		short backup_spawned = 0;
+
+		if (firefight.zone_locked)
+		{
+			anchor = firefight.zone_center;
+			has_anchor = TRUE;
+		}
+		else if (firefight.has_arena_start)
+		{
+			anchor = firefight.arena_start;
+			has_anchor = TRUE;
+		}
+		if (has_anchor)
+			firefight_push_back_spawn_campers(&anchor);
+
 		players_respawn_at_checkpoint();
 		firefight_ensure_players_armed();
-		if (firefight.zone_locked)
-			firefight_teleport_players_to(&firefight.zone_center, NULL);
-		else if (firefight.has_arena_start)
-			firefight_teleport_players_to(&firefight.arena_start, NULL);
-		snprintf(message, sizeof(message), "TEAM RESPAWN! Lives remaining: %d", (int)firefight.lives);
+		if (has_anchor)
+		{
+			firefight_teleport_players_to(&anchor, NULL);
+		}
+		else
+		{
+			real_point3d players[1];
+
+			if (firefight_living_players(players, NULL, 1) > 0)
+				firefight_push_back_spawn_campers(&players[0]);
+		}
+		firefight_grant_respawn_protection();
+
+		/* deploy half the configured allied squad as an emergency respawn escort */
+		desired_allies = (short)PIN(config_integer("game.firefight_allies"), 0, FIREFIGHT_MAX_ALLIES);
+		if (desired_allies > 0)
+		{
+			short emergency_cap = (short)MAX(1, desired_allies / 2);
+
+			backup_spawned = firefight_reinforce_allies_up_to(emergency_cap, FALSE);
+			firefight_update_ally_rally_points(TRUE);
+		}
+
+		firefight_play_cue(_firefight_cue_reinforce);
+		if (backup_spawned > 0)
+		{
+			snprintf(message, sizeof(message),
+				"TEAM RESPAWN! Overshield + %d backup %s (Lives: %d)",
+				(int)backup_spawned,
+				backup_spawned == 1 ? "ally" : "allies",
+				(int)firefight.lives);
+		}
+		else
+		{
+			snprintf(message, sizeof(message),
+				"TEAM RESPAWN! Overshield active - regroup! (Lives: %d)",
+				(int)firefight.lives);
+		}
 		firefight_announce(message);
 		return TRUE;
 	}
