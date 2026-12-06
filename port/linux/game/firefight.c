@@ -1035,7 +1035,26 @@ static boolean firefight_weapon_is_explosive(
 	if (!trig || trig->projectile.index == NONE)
 		return FALSE;
 	pdef = projectile_definition_get(trig->projectile.index);
-	return pdef != NULL && pdef->projectile.danger_radius >= 1.5f;
+	if (!pdef)
+		return FALSE;
+	if (pdef->projectile.danger_radius >= 1.5f)
+		return TRUE;
+	/* Halo 1 rockets and fuel-rod cannons have danger_radius == 0 and detonate via
+	projectile.effect with no direct bullet impact_damage (unlike AR/Pistol/Shotgun/
+	Sniper/Plasma/Needler) */
+	if (pdef->projectile.effect.index != NONE && pdef->projectile.impact_damage.index == NONE)
+	{
+		if (wdef->weapon.magazines.count > 0)
+		{
+			struct weapon_magazine_definition *mdef = TAG_BLOCK_GET_ELEMENT(
+				&wdef->weapon.magazines, 0, struct weapon_magazine_definition);
+
+			if (mdef && mdef->rounds_loaded_maximum > 4)
+				return FALSE;
+		}
+		return TRUE;
+	}
+	return FALSE;
 }
 
 static short firefight_classify_variant(
@@ -1304,16 +1323,15 @@ static void firefight_add_spawn_point(
 {
 	short index;
 
+	if (bsp_index != NONE && bsp_index != global_structure_bsp_index)
+		return;
 	if (firefight.spawn_point_count >= FIREFIGHT_MAX_SPAWN_POINTS)
 		return;
-	/* deduplicate spots closer than 3.0 world units in the same BSP */
+	/* deduplicate spots closer than 2.0 world units so tight indoor BSPs keep rich coverage */
 	for (index = 0; index < firefight.spawn_point_count; index++)
 	{
-		if (firefight.spawn_points[index].bsp_index == bsp_index &&
-			firefight_distance_sq(&firefight.spawn_points[index].position, position) < 9.0f)
-		{
+		if (firefight_distance_sq(&firefight.spawn_points[index].position, position) < 4.0f)
 			return;
-		}
 	}
 	firefight.spawn_points[firefight.spawn_point_count].position = *position;
 	firefight.spawn_points[firefight.spawn_point_count].surface_index = NONE;
@@ -1433,31 +1451,36 @@ static void firefight_discover_encounters_and_spawns(
 			}
 		}
 
-		/* collect valid AI positions across all encounters for perimeter spawning */
-		for (sq_index = 0; sq_index < enc_def->squads.count; sq_index++)
+		/* collect valid ground AI positions from active-BSP encounters only (skipping
+		inactive BSPs and mid-air 3D flying firing positions so multi-BSP maps like
+		Two Betrayals, AotCR, Keyes and The Maw never exhaust the 512-slot pool) */
+		if (in_active_bsp && !is_3d)
 		{
-			struct squad_definition *squad = TAG_BLOCK_GET_ELEMENT(
-				&enc_def->squads, sq_index, struct squad_definition);
-			long loc_index;
-
-			if (!squad)
-				continue;
-			for (loc_index = 0; loc_index < squad->starting_locations.count; loc_index++)
+			for (sq_index = 0; sq_index < enc_def->squads.count; sq_index++)
 			{
-				struct actor_starting_location *loc = TAG_BLOCK_GET_ELEMENT(
-					&squad->starting_locations, loc_index, struct actor_starting_location);
+				struct squad_definition *squad = TAG_BLOCK_GET_ELEMENT(
+					&enc_def->squads, sq_index, struct squad_definition);
+				long loc_index;
 
-				if (loc)
-					firefight_add_spawn_point(&loc->position, bsp_index);
+				if (!squad)
+					continue;
+				for (loc_index = 0; loc_index < squad->starting_locations.count; loc_index++)
+				{
+					struct actor_starting_location *loc = TAG_BLOCK_GET_ELEMENT(
+						&squad->starting_locations, loc_index, struct actor_starting_location);
+
+					if (loc)
+						firefight_add_spawn_point(&loc->position, bsp_index);
+				}
 			}
-		}
-		for (fp_index = 0; fp_index < enc_def->firing_positions.count; fp_index++)
-		{
-			struct firing_position_definition *fp = TAG_BLOCK_GET_ELEMENT(
-				&enc_def->firing_positions, fp_index, struct firing_position_definition);
+			for (fp_index = 0; fp_index < enc_def->firing_positions.count; fp_index++)
+			{
+				struct firing_position_definition *fp = TAG_BLOCK_GET_ELEMENT(
+					&enc_def->firing_positions, fp_index, struct firing_position_definition);
 
-			if (fp)
-				firefight_add_spawn_point(&fp->position, bsp_index);
+				if (fp)
+					firefight_add_spawn_point(&fp->position, bsp_index);
+			}
 		}
 	}
 
@@ -1493,6 +1516,34 @@ static void firefight_discover_encounters_and_spawns(
 
 		if (psl)
 			firefight_add_spawn_point(&psl->position, psl->structure_bsp_reference_index);
+	}
+	/* fallback for sparse maps: if fewer than 12 active-BSP ground spots were found,
+	also sample 3D encounters in the active BSP (snapped down to walkable floor below) */
+	if (firefight.spawn_point_count < 12)
+	{
+		for (enc_index = 0; enc_index < scenario->ai_encounters.count; enc_index++)
+		{
+			struct encounter_definition *enc_def = TAG_BLOCK_GET_ELEMENT(
+				&scenario->ai_encounters, enc_index, struct encounter_definition);
+			short bsp_index;
+			long fp_index;
+
+			if (!enc_def || !TEST_FLAG(enc_def->flags, _encounter_3d_firing_positions_bit))
+				continue;
+			bsp_index = TEST_FLAG(enc_def->flags, _encounter_manual_structure_bsp_index_bit) ?
+				enc_def->manual_structure_bsp_reference_index :
+				enc_def->runtime_structure_bsp_reference_index;
+			if (bsp_index != global_structure_bsp_index && bsp_index != NONE)
+				continue;
+			for (fp_index = 0; fp_index < enc_def->firing_positions.count; fp_index++)
+			{
+				struct firing_position_definition *fp = TAG_BLOCK_GET_ELEMENT(
+					&enc_def->firing_positions, fp_index, struct firing_position_definition);
+
+				if (fp)
+					firefight_add_spawn_point(&fp->position, bsp_index);
+			}
+		}
 	}
 
 	/* snap every active-BSP spawn point onto a real walkable navmesh surface */
@@ -2158,7 +2209,7 @@ static boolean firefight_pick_start_arena(
 				zone_targets++;
 			}
 		}
-		if (outer_ring < 4)
+		if (outer_ring < (firefight.spawn_point_count < 40 ? 2 : 4))
 			continue;
 		if (firefight.mode == _firefight_mode_zone && zone_targets < 1)
 			continue;
@@ -2223,9 +2274,10 @@ static boolean firefight_pick_start_arena(
 			real sp_min = hub_indoor ? FIREFIGHT_INDOOR_MIN_SPAWN_DISTANCE : 12.0f;
 			real sp_max = hub_indoor ? FIREFIGHT_INDOOR_MAX_SPAWN_DISTANCE : 34.0f;
 			real sp_path = hub_indoor ? FIREFIGHT_INDOOR_MAX_PATH_DISTANCE : 48.0f;
+			short min_reach = firefight.spawn_point_count < 40 ? 1 : 2;
 
 			if (firefight_count_reachable_spawns(
-				&hub->position, hub->surface_index, sp_min, sp_max, sp_path, 3) < 2)
+				&hub->position, hub->surface_index, sp_min, sp_max, sp_path, 3) < min_reach)
 			{
 				continue;
 			}
@@ -2335,11 +2387,17 @@ static void firefight_teleport_players_to(
 				coop_enemies_fallback_position(center, (short)(slot + 1), &spot);
 		}
 		spot.z += 0.1f;
-		/* dry-run biped_fix_position and BSP-switch check so player_teleport never pseudo-kills */
+		/* dry-run biped_fix_position and BSP-switch check so player_teleport never pseudo-kills;
+		on maps like Two Betrayals (c40) where player_start[0] lies outside BSP 0, fall back to
+		direct teleport onto the verified walkable hub if the player is stranded outside any cluster */
 		if (biped_fix_position(player->unit_index, NONE, &spot, &safe_spot, 2.0f, FALSE, TRUE, TRUE) &&
 			!firefight_point_in_bsp_switch(&safe_spot))
 		{
 			player_teleport(iterator.datum_index, NONE, &safe_spot);
+		}
+		else if (unit->object.location.cluster_index == NONE && !firefight_point_in_bsp_switch(&spot))
+		{
+			player_teleport(iterator.datum_index, NONE, &spot);
 		}
 		slot++;
 	}
@@ -2443,7 +2501,7 @@ static boolean firefight_pick_defend_zone(
 					(real)fabs(op->position.z - sp->position.z) <= 6.0f)
 					outer_ring++;
 			}
-			if (outer_ring < (pass == 0 ? 4 : 2))
+			if (outer_ring < (pass == 0 ? (firefight.spawn_point_count < 40 ? 2 : 4) : 1))
 				continue;
 
 			dist = (real)sqrt(dsq);
@@ -4976,7 +5034,7 @@ void firefight_update(
 	if (cinematic_in_progress())
 		cinematic_stop();
 
-	if (!firefight.starting_gear_checked && now >= 5)
+	if (!firefight.starting_gear_checked && now >= 2)
 	{
 		firefight_ensure_players_armed();
 		if (firefight.mode == _firefight_mode_zone && !firefight.zone_locked)
