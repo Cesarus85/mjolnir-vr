@@ -436,6 +436,9 @@ static void render_window(
 		structure_render_transparent_geometry();
 		structure_render_fog();
 		game_engine_post_rasterize_objects();
+		/* port: native KotH shader pass for Firefight zones when the map includes hill_shader */
+		if (!ui_widgets_menus_active())
+			firefight_render_zone_transparent();
 		weather_particle_systems_render();
 		render_particles();
 		particle_systems_render();

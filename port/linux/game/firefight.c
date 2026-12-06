@@ -39,6 +39,7 @@ Design constraints:
 #include "effects/effects.h"
 #include "game/game.h"
 #include "game/game_allegiance.h"
+#include "game/game_engine_king.h"
 #include "game/game_globals.h"
 #include "game/players.h"
 #include "interface/hud.h"
@@ -53,6 +54,7 @@ Design constraints:
 #include "items/weapons.h"
 #include "main/main.h"
 #include "math/integer_math.h"
+#include "models/model_animation_definitions.h"
 #include "networking/network_game_globals.h"
 #include "networking/network_game_manager.h"
 #include "networking/network_server_manager.h"
@@ -61,17 +63,20 @@ Design constraints:
 #include "physics/collision_bsp.h"
 #include "physics/collisions.h"
 #include "rasterizer/rasterizer.h"
+#include "rasterizer/rasterizer_model_types.h"
 #include "render/render.h"
 #include "render/render_debug.h"
 #include "render/render_debug_geometry.h"
 #include "scenario/scenario.h"
 #include "scenario/scenario_definitions.h"
+#include "shaders/shaders.h"
 #include "sound/game_sound.h"
 #include "structures/structure_bsp_definitions.h"
 #include "tag_files/tag_files.h"
 #include "text/draw_string.h"
 #include "text/font_group.h"
 #include "units/bipeds.h"
+#include "units/unit_definitions.h"
 #include "units/units.h"
 
 #include "coop_enemies.h"
@@ -93,6 +98,14 @@ unsigned long system_milliseconds(void);
 boolean network_game_distributed_client(void);
 /* players.c */
 void players_respawn_at_checkpoint(void);
+/* rasterizer_debug.c (per-vertex alpha/color shaded triangle) */
+void rasterizer_debug_triangle_shaded(
+	real_point3d const *p0,
+	real_point3d const *p1,
+	real_point3d const *p2,
+	real_argb_color const *color0,
+	real_argb_color const *color1,
+	real_argb_color const *color2);
 
 /* ---------- constants */
 
@@ -145,6 +158,8 @@ enum
 	FIREFIGHT_SPAWN_INTERVAL_TICKS = 15,
 	FIREFIGHT_SWARM_SPAWN_INTERVAL_TICKS = 11,
 	FIREFIGHT_CLEAN_ZONE_MAX_BREACH_TICKS = 3 * TICKS_PER_SECOND,
+	FIREFIGHT_ZONE_ABANDON_GRACE_TICKS = 15, /* 0.5 s debounce before RETURN TO ZONE triggers */
+	FIREFIGHT_ZONE_ABANDON_LIMIT_TICKS = 10 * TICKS_PER_SECOND,
 	FIREFIGHT_BEAM_TELEGRAPH_TICKS = 24, /* 0.80 s beam charge before enemy materializes */
 	FIREFIGHT_BEAM_DURATION_TICKS = 52,  /* ~1.73 s total slipspace beam effect */
 	FIREFIGHT_AGGRO_INTERVAL_TICKS = 45,
@@ -179,6 +194,7 @@ enum
 
 /* Halo world scale: 1 wu ~= 3.05 m (Spartan sprint ~= 2.25 wu/s) */
 #define FIREFIGHT_ZONE_RADIUS 4.2f
+#define FIREFIGHT_ZONE_HOLD_BUFFER 1.5f
 #define FIREFIGHT_MIN_SPAWN_DISTANCE 11.0f
 #define FIREFIGHT_MIN_PLAYER_DISTANCE 10.0f
 #define FIREFIGHT_IDEAL_MIN_DISTANCE 14.0f
@@ -304,6 +320,9 @@ static struct
 	boolean zone_breached;
 	short zone_breach_count;
 	long next_breach_alert_tick;
+	boolean zone_abandoned;
+	long zone_abandon_ticks;
+	long last_abandon_second;
 	real_point3d zone_center;
 	real zone_spire_top_z;
 	long zone_surface_index;
@@ -1142,6 +1161,8 @@ static boolean firefight_variant_is_ally(
 {
 	struct actor_variant_definition *variant;
 	struct actor_definition *actor;
+	struct unit_definition *unit_def;
+	struct animation_graph *graph;
 	boolean swarm;
 
 	if (variant_index == NONE)
@@ -1157,6 +1178,14 @@ static boolean firefight_variant_is_ally(
 		return FALSE;
 	swarm = TEST_FLAG(actor->flags, _actor_definition_swarm_actor_bit);
 	if (swarm != actor_type_get_swarm(actor->type))
+		return FALSE;
+	/* reject scripted cutscene/wounded variants (e.g. sitting or suicidal Marines)
+	whose animation graph only defines a single seat and would T-pose in combat */
+	unit_def = unit_definition_get(variant->unit_reference.index);
+	if (!unit_def || unit_def->object.animation_graph.index == NONE)
+		return FALSE;
+	graph = animation_graph_definition_get(unit_def->object.animation_graph.index);
+	if (!graph || graph->unit_seats.count < 2)
 		return FALSE;
 	/* Sentinels carry an integrated Sentinel Beam on their unit tag so
 	ranged_combat.reference can legitimately be NONE */
@@ -3887,6 +3916,9 @@ static void firefight_start_wave(
 	firefight.phase = _firefight_phase_wave;
 	firefight.wave_kind = kind;
 	firefight.wave_breach_ticks = 0;
+	firefight.zone_abandoned = FALSE;
+	firefight.zone_abandon_ticks = 0;
+	firefight.last_abandon_second = 99;
 	total = (short)(6 + firefight.wave * 3 + (players - 1) * 3);
 	if (kind == _firefight_wave_swarm)
 		total = (short)((total * 5) / 4);
@@ -4585,6 +4617,171 @@ static void firefight_update_zone_breach(
 	}
 }
 
+/* transitions cleanly into the Game Over summary phase, saves per-map records,
+and keeps players upright in VR before returning to Lobby / Main Menu */
+static void firefight_enter_game_over(
+	char const *prefix)
+{
+	char message[160];
+	real_point3d living[1];
+
+	firefight_clear_navpoints();
+	firefight_clear_zone_marker();
+	firefight.zone_locked = FALSE;
+	firefight.zone_breached = FALSE;
+	firefight.zone_breach_count = 0;
+	firefight.zone_abandoned = FALSE;
+	firefight.zone_abandon_ticks = 0;
+	firefight.last_abandon_second = 99;
+	ai_erase(NONE, NONE, NONE, FALSE);
+	firefight.enemy_count = 0;
+	firefight.beam_count = 0;
+	firefight.fx_beam_count = 0;
+	firefight.ally_count = 0;
+	firefight.supply_health_pack_count = 0;
+	firefight.remaining_to_spawn = 0;
+	firefight_update_and_save_records(FALSE);
+
+	/* revive wiped players so they stand upright in VR while viewing the summary card */
+	if (firefight_living_players(living, NULL, 1) <= 0)
+		players_respawn_at_checkpoint();
+	firefight.phase = _firefight_phase_game_over;
+	firefight.phase_end_tick = game_time_get() + FIREFIGHT_GAME_OVER_TICKS;
+	firefight.game_over_exited = FALSE;
+	firefight_play_cue(_firefight_cue_breach);
+
+	snprintf(message, sizeof(message),
+		"%sFIREFIGHT OVER! Wave %d | Kills: %ld | Score: %ld%s",
+		prefix ? prefix : "",
+		(int)firefight.wave,
+		firefight.kills,
+		firefight.score,
+		(firefight.new_wave_record || firefight.new_score_record) ? " [NEW RECORD!]" : "");
+	firefight_announce(message);
+}
+
+/* enforces keeping at least one living player inside the perimeter during active waves
+in Fortress and Defend Zone; after a 10-second warning, costs 1 life and recalls the team
+(or ends the match when out of lives). Returns TRUE if Game Over was entered. */
+static boolean firefight_update_zone_presence(
+	void)
+{
+	real_point3d players[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
+	short player_count;
+	short index;
+	real hold_r_sq = (FIREFIGHT_ZONE_RADIUS + FIREFIGHT_ZONE_HOLD_BUFFER) *
+		(FIREFIGHT_ZONE_RADIUS + FIREFIGHT_ZONE_HOLD_BUFFER);
+	boolean any_inside = FALSE;
+
+	if (!firefight.zone_locked || firefight.phase != _firefight_phase_wave)
+	{
+		firefight.zone_abandoned = FALSE;
+		firefight.zone_abandon_ticks = 0;
+		firefight.last_abandon_second = 99;
+		return FALSE;
+	}
+
+	player_count = firefight_living_players(players, NULL, HALO_PORT_MAXIMUM_NETWORK_PLAYERS);
+	if (player_count <= 0)
+	{
+		/* never double-penalize while the team is dead awaiting respawn */
+		firefight.zone_abandoned = FALSE;
+		firefight.zone_abandon_ticks = 0;
+		firefight.last_abandon_second = 99;
+		return FALSE;
+	}
+
+	for (index = 0; index < player_count; index++)
+	{
+		real dx = players[index].x - firefight.zone_center.x;
+		real dy = players[index].y - firefight.zone_center.y;
+		real dz = (real)fabs(players[index].z - firefight.zone_center.z);
+
+		if (dz <= 3.0f && (dx * dx + dy * dy) <= hold_r_sq)
+		{
+			any_inside = TRUE;
+			break;
+		}
+	}
+
+	if (any_inside)
+	{
+		firefight.zone_abandoned = FALSE;
+		firefight.zone_abandon_ticks = 0;
+		firefight.last_abandon_second = 99;
+		return FALSE;
+	}
+
+	firefight.zone_abandon_ticks++;
+	if (firefight.zone_abandon_ticks < FIREFIGHT_ZONE_ABANDON_GRACE_TICKS)
+		return FALSE;
+
+	firefight.zone_abandoned = TRUE;
+	if (firefight.zone_abandon_ticks >= FIREFIGHT_ZONE_ABANDON_LIMIT_TICKS)
+	{
+		char message[144];
+
+		firefight.zone_abandoned = FALSE;
+		firefight.zone_abandon_ticks = 0;
+		firefight.last_abandon_second = 99;
+		if (firefight.wave_breach_ticks < FIREFIGHT_CLEAN_ZONE_MAX_BREACH_TICKS)
+			firefight.wave_breach_ticks = FIREFIGHT_CLEAN_ZONE_MAX_BREACH_TICKS;
+		if (firefight.lives > 0)
+			firefight.lives--;
+
+		if (firefight.lives > 0)
+		{
+			firefight_teleport_players_to(&firefight.zone_center, NULL);
+			firefight_add_fx_beam(&firefight.zone_center, _firefight_fx_ally, 1400UL, 10.0f);
+			firefight_play_cue(_firefight_cue_breach);
+			platform_log("Firefight: zone abandoned timeout -> -1 life (lives=%d), returning players to perimeter",
+				(int)firefight.lives);
+			snprintf(message, sizeof(message),
+				"ZONE LOST! -1 Life - Returning to perimeter (Lives: %d)",
+				(int)firefight.lives);
+			firefight_announce(message);
+			return FALSE;
+		}
+
+		platform_log("Firefight: zone abandoned with 0 lives remaining -> Game Over");
+		firefight_enter_game_over("ZONE LOST! ");
+		return TRUE;
+	}
+
+	{
+		long ticks_left = FIREFIGHT_ZONE_ABANDON_LIMIT_TICKS - firefight.zone_abandon_ticks;
+		long secs = (ticks_left + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND;
+
+		if (secs < 1)
+			secs = 1;
+		if (secs != firefight.last_abandon_second)
+		{
+			boolean first_warning = (firefight.last_abandon_second == 99);
+			char message[128];
+
+			firefight.last_abandon_second = secs;
+			if (first_warning)
+			{
+				firefight_play_cue(_firefight_cue_breach);
+				snprintf(message, sizeof(message),
+					"ZONE ABANDONED! Return to the ring in %lds!", secs);
+				firefight_announce(message);
+			}
+			else
+			{
+				firefight_play_cue(_firefight_cue_tick);
+				if (secs <= 5)
+				{
+					snprintf(message, sizeof(message),
+						"RETURN TO ZONE! %lds...", secs);
+					firefight_announce(message);
+				}
+			}
+		}
+	}
+	return FALSE;
+}
+
 /* subtle cyan overhead diamond above allied Sangheili Elites so players never
 mistake friendly Elites for Flood Combat Forms in dark indoor corridors */
 static void firefight_render_ally_markers(
@@ -4627,10 +4824,212 @@ static void firefight_render_ally_markers(
 	}
 }
 
+/* static animation color/value storage kept alive until rasterizer_transparent_geometry_draw() */
+static real_rgb_color firefight_hill_anim_colors[4];
+static real firefight_hill_anim_values[4];
+
+static long firefight_hill_shader_index(
+	void)
+{
+	struct game_globals *game_globals = scenario_get_game_globals();
+	struct game_globals_multiplayer_information *mp;
+
+	if (!game_globals || game_globals->multiplayer_information.count <= 0)
+		return NONE;
+	mp = TAG_BLOCK_GET_ELEMENT(
+		&game_globals->multiplayer_information,
+		0,
+		struct game_globals_multiplayer_information);
+	return mp ? mp->hill_shader.index : NONE;
+}
+
+static void firefight_zone_palette(
+	real t_sec,
+	real_rgb_color *base_rgb,
+	real_rgb_color *bright_rgb,
+	real *out_orbit_speed,
+	real *out_rise_speed,
+	real *out_pulse)
+{
+	if (firefight.zone_abandoned)
+	{
+		/* urgent warning gold when all players leave the perimeter */
+		*out_pulse = 0.62f + 0.38f * (real)sin(t_sec * 12.5f);
+		base_rgb->red = 1.0f;
+		base_rgb->green = 0.72f;
+		base_rgb->blue = 0.08f;
+		bright_rgb->red = 1.0f;
+		bright_rgb->green = 0.96f;
+		bright_rgb->blue = 0.56f;
+		*out_orbit_speed = 2.35f;
+		*out_rise_speed = 1.05f;
+	}
+	else if (firefight.zone_breached)
+	{
+		/* aggressive pulsing crimson-orange when hostiles enter the zone */
+		*out_pulse = 0.65f + 0.35f * (real)sin(t_sec * 10.5f);
+		base_rgb->red = 1.0f;
+		base_rgb->green = 0.22f;
+		base_rgb->blue = 0.06f;
+		bright_rgb->red = 1.0f;
+		bright_rgb->green = 0.64f;
+		bright_rgb->blue = 0.24f;
+		*out_orbit_speed = 1.85f;
+		*out_rise_speed = 0.85f;
+	}
+	else
+	{
+		/* serene Bungie hologram cyan when the perimeter is held */
+		*out_pulse = 0.82f + 0.18f * (real)sin(t_sec * 3.1f);
+		base_rgb->red = 0.10f;
+		base_rgb->green = firefight.mode == _firefight_mode_zone ? 0.74f : 0.86f;
+		base_rgb->blue = 1.0f;
+		bright_rgb->red = 0.62f;
+		bright_rgb->green = 0.96f;
+		bright_rgb->blue = 1.0f;
+		*out_orbit_speed = 0.95f;
+		*out_rise_speed = 0.45f;
+	}
+}
+
+static void firefight_draw_shaded_quad(
+	real_point3d const *p0,
+	real_point3d const *p1,
+	real_point3d const *p2,
+	real_point3d const *p3,
+	real_argb_color const *c0,
+	real_argb_color const *c1,
+	real_argb_color const *c2,
+	real_argb_color const *c3)
+{
+	rasterizer_debug_triangle_shaded(p0, p1, p2, c0, c1, c2);
+	rasterizer_debug_triangle_shaded(p0, p2, p3, c0, c2, c3);
+}
+
+/* samples the terrain-following perimeter ring at a continuous segment index in [0, 32) */
+static void firefight_sample_zone_ring(
+	real u,
+	real_point3d *out_pos)
+{
+	real const segs = (real)FIREFIGHT_ZONE_RING_SEGMENTS;
+	real wrapped;
+	short i0, i1;
+	real f;
+
+	wrapped = u - (real)floor(u / segs) * segs;
+	if (wrapped < 0.0f)
+		wrapped += segs;
+	i0 = (short)wrapped;
+	if (i0 < 0)
+		i0 = 0;
+	else if (i0 >= FIREFIGHT_ZONE_RING_SEGMENTS)
+		i0 = FIREFIGHT_ZONE_RING_SEGMENTS - 1;
+	i1 = (short)((i0 + 1) % FIREFIGHT_ZONE_RING_SEGMENTS);
+	f = wrapped - (real)i0;
+	out_pos->x = firefight.zone_ring[i0].x + (firefight.zone_ring[i1].x - firefight.zone_ring[i0].x) * f;
+	out_pos->y = firefight.zone_ring[i0].y + (firefight.zone_ring[i1].y - firefight.zone_ring[i0].y) * f;
+	out_pos->z = firefight.zone_ring[i0].z + (firefight.zone_ring[i1].z - firefight.zone_ring[i0].z) * f;
+}
+
+/* submits Bungie's native King of the Hill hill_shader transparent wall via render_dynamic_quad()
+whenever the loaded map includes multiplayer_information->hill_shader (custom/MP-derived maps) */
+void firefight_render_zone_transparent(
+	void)
+{
+	long shader_index;
+	real perimeter = 0.0f;
+	real inverse_segment_count;
+	real texels_per_unit;
+	real previous_u = 0.0f;
+	real accumulated_distance = 0.0f;
+	real t_sec;
+	real_rgb_color base_rgb, bright_rgb;
+	real orbit_speed, rise_speed, pulse;
+	struct render_animation animation;
+	short index;
+
+	if (!firefight.active || !firefight.zone_locked || !firefight.zone_ring_valid)
+		return;
+	shader_index = firefight_hill_shader_index();
+	if (shader_index == NONE)
+		return;
+
+	for (index = 0; index < FIREFIGHT_ZONE_RING_SEGMENTS; index++)
+	{
+		short next = (short)((index + 1) % FIREFIGHT_ZONE_RING_SEGMENTS);
+
+		perimeter += distance3d(&firefight.zone_ring[index], &firefight.zone_ring[next]);
+	}
+	if (perimeter < 0.5f)
+		return;
+
+	t_sec = (real)(system_milliseconds() % 3600000UL) * 0.001f;
+	firefight_zone_palette(t_sec, &base_rgb, &bright_rgb, &orbit_speed, &rise_speed, &pulse);
+	for (index = 0; index < 4; index++)
+	{
+		firefight_hill_anim_colors[index].red = PIN(base_rgb.red * (0.80f + 0.20f * pulse), 0.0f, 1.0f);
+		firefight_hill_anim_colors[index].green = PIN(base_rgb.green * (0.80f + 0.20f * pulse), 0.0f, 1.0f);
+		firefight_hill_anim_colors[index].blue = PIN(base_rgb.blue * (0.80f + 0.20f * pulse), 0.0f, 1.0f);
+		firefight_hill_anim_values[index] = 0.0f;
+	}
+	animation.colors = firefight_hill_anim_colors;
+	animation.values = firefight_hill_anim_values;
+
+	inverse_segment_count = (real)(1.0 / floor(perimeter + 0.5f));
+	texels_per_unit = 1.0f / (inverse_segment_count * perimeter);
+
+	for (index = 0; index < FIREFIGHT_ZONE_RING_SEGMENTS; index++)
+	{
+		short next = (short)((index + 1) % FIREFIGHT_ZONE_RING_SEGMENTS);
+		struct model_vertex_uncompressed vertices[NUMBER_OF_VERTICES_PER_QUADRILATERAL];
+		real_vector3d sides[2];
+		real_vector3d normal;
+		real edge_length = distance3d(&firefight.zone_ring[index], &firefight.zone_ring[next]);
+		real edge_end_u = (edge_length + accumulated_distance) * texels_per_unit;
+
+		accumulated_distance += edge_length;
+		csmemset(vertices, 0, sizeof(vertices));
+		vertices[0].position = firefight.zone_ring[index];
+		vertices[0].position.z += 0.04f;
+		vertices[1].position = vertices[0].position;
+		vertices[1].position.z += 0.80f;
+		vertices[3].position = firefight.zone_ring[next];
+		vertices[3].position.z += 0.04f;
+		vertices[2].position = vertices[3].position;
+		vertices[2].position.z += 0.80f;
+
+		vector_from_points3d(&vertices[0].position, &vertices[1].position, &sides[0]);
+		vector_from_points3d(&vertices[1].position, &vertices[2].position, &sides[1]);
+		cross_product3d(&sides[0], &sides[1], &normal);
+		normalize3d(&normal);
+		vertices[0].normal = vertices[1].normal = vertices[2].normal = vertices[3].normal = normal;
+
+		vertices[0].texcoord.x = previous_u * inverse_segment_count;
+		vertices[0].texcoord.y = 1.0f;
+		vertices[1].texcoord.x = previous_u * inverse_segment_count;
+		vertices[1].texcoord.y = 0.2f;
+		vertices[2].texcoord.x = edge_end_u * inverse_segment_count;
+		vertices[2].texcoord.y = 0.2f;
+		vertices[3].texcoord.x = edge_end_u * inverse_segment_count;
+		vertices[3].texcoord.y = 1.0f;
+		previous_u = edge_end_u;
+
+		render_dynamic_quad(
+			vertices,
+			shader_index,
+			NULL,
+			&animation,
+			1.0f / inverse_segment_count,
+			1.0f);
+	}
+}
+
 void firefight_render_zone_visual(
 	void)
 {
-	real pulse;
+	real t_sec;
+	real_rgb_color base_rgb, bright_rgb;
+	real orbit_speed, rise_speed, pulse;
 	short index;
 
 	if (!firefight.active)
@@ -4638,126 +5037,319 @@ void firefight_render_zone_visual(
 	firefight_render_spawn_beams();
 	firefight_render_fx_beams();
 	firefight_render_ally_markers();
-	pulse = firefight.zone_breached ?
-		(0.65f + 0.35f * (real)sin((real)(system_milliseconds() % 6283UL) * 0.011f)) :
-		(0.80f + 0.20f * (real)sin((real)(system_milliseconds() % 6283UL) * 0.003f));
+
+	t_sec = (real)(system_milliseconds() % 3600000UL) * 0.001f;
+	firefight_zone_palette(t_sec, &base_rgb, &bright_rgb, &orbit_speed, &rise_speed, &pulse);
 
 	if (firefight.zone_locked && firefight.zone_ring_valid)
 	{
-		real_argb_color ribbon_color;
-		real_argb_color border_color;
-		real_argb_color spire_color;
+		boolean has_native_hill = firefight_hill_shader_index() != NONE;
+		real orbit_rad = t_sec * orbit_speed * 2.1f;
+		real orbit_seg = t_sec * orbit_speed * 2.2f;
+		real base_alpha = (firefight.zone_abandoned || firefight.zone_breached) ? 0.54f : 0.46f;
 		real_point3d spire_base = firefight.zone_center;
 		real_point3d spire_top = firefight.zone_center;
+		short ring_k;
+		short chev_k;
 
-		if (firefight.zone_breached)
+		if (!has_native_hill)
 		{
-			/* urgent pulsing amber-red perimeter warning when enemies enter the zone */
-			ribbon_color.alpha = 0.34f * pulse;
-			ribbon_color.red = 1.0f;
-			ribbon_color.green = 0.24f;
-			ribbon_color.blue = 0.08f;
-
-			border_color.alpha = 1.0f;
-			border_color.red = 1.0f;
-			border_color.green = 0.38f * pulse;
-			border_color.blue = 0.10f;
-
-			spire_color.alpha = 0.38f * pulse;
-			spire_color.red = 1.0f;
-			spire_color.green = 0.22f;
-			spire_color.blue = 0.08f;
-		}
-		else
-		{
-			ribbon_color.alpha = 0.24f * pulse;
-			ribbon_color.red = 0.12f;
-			ribbon_color.green = firefight.mode == _firefight_mode_zone ? 0.72f : 0.85f;
-			ribbon_color.blue = 1.0f;
-
-			border_color.alpha = 1.0f;
-			border_color.red = 0.25f;
-			border_color.green = firefight.mode == _firefight_mode_zone ? 0.88f : 0.96f;
-			border_color.blue = 1.0f;
-
-			spire_color.alpha = 0.30f * pulse;
-			spire_color.red = 0.18f;
-			spire_color.green = 0.82f;
-			spire_color.blue = 1.0f;
-		}
-
-		for (index = 0; index < FIREFIGHT_ZONE_RING_SEGMENTS; index++)
-		{
-			short next = (short)((index + 1) % FIREFIGHT_ZONE_RING_SEGMENTS);
-			real_point3d b0 = firefight.zone_ring[index];
-			real_point3d b1 = firefight.zone_ring[next];
-			real_point3d t0 = b0;
-			real_point3d t1 = b1;
-
-			b0.z += 0.12f;
-			b1.z += 0.12f;
-			t0.z += 0.58f;
-			t1.z += 0.58f;
-			render_debug_quadrilateral(TRUE, &b0, &b1, &t1, &t0, &ribbon_color);
-			render_debug_line(TRUE, &b0, &b1, &border_color);
-			render_debug_line(TRUE, &t0, &t1, &border_color);
-
-			if ((index & 3) == 0)
+			/* 1) smooth GPU-interpolated vertical gradient KotH energy curtain (bright base
+			fading softly to alpha = 0 at the top) with a traveling azimuthal shimmer + glowing rim */
+			for (index = 0; index < FIREFIGHT_ZONE_RING_SEGMENTS; index++)
 			{
-				real_point3d post_top = b0;
+				short next = (short)((index + 1) % FIREFIGHT_ZONE_RING_SEGMENTS);
+				real a0 = (real)index * (_pi * 2.0f / (real)FIREFIGHT_ZONE_RING_SEGMENTS);
+				real a1 = (real)next * (_pi * 2.0f / (real)FIREFIGHT_ZONE_RING_SEGMENTS);
+				real w0 = 0.5f + 0.5f * (real)sin(a0 * 4.0f - orbit_rad);
+				real w1 = 0.5f + 0.5f * (real)sin(a1 * 4.0f - orbit_rad);
+				real_point3d b0 = firefight.zone_ring[index];
+				real_point3d b1 = firefight.zone_ring[next];
+				real_point3d t0 = b0;
+				real_point3d t1 = b1;
+				real_argb_color cb0, cb1, ct0, ct1, rim0, rim1;
+				real mix0 = 0.20f + 0.45f * w0;
+				real mix1 = 0.20f + 0.45f * w1;
 
-				post_top.z += 0.95f;
-				render_debug_line(TRUE, &b0, &post_top, &border_color);
+				b0.z += 0.04f;
+				b1.z += 0.04f;
+				t0.z += 0.88f;
+				t1.z += 0.88f;
+
+				cb0.alpha = base_alpha * pulse * (0.72f + 0.28f * w0);
+				cb0.red = base_rgb.red + (bright_rgb.red - base_rgb.red) * (0.28f * w0);
+				cb0.green = base_rgb.green + (bright_rgb.green - base_rgb.green) * (0.28f * w0);
+				cb0.blue = base_rgb.blue + (bright_rgb.blue - base_rgb.blue) * (0.28f * w0);
+
+				cb1.alpha = base_alpha * pulse * (0.72f + 0.28f * w1);
+				cb1.red = base_rgb.red + (bright_rgb.red - base_rgb.red) * (0.28f * w1);
+				cb1.green = base_rgb.green + (bright_rgb.green - base_rgb.green) * (0.28f * w1);
+				cb1.blue = base_rgb.blue + (bright_rgb.blue - base_rgb.blue) * (0.28f * w1);
+
+				ct0 = cb0;
+				ct0.alpha = 0.0f;
+				ct1 = cb1;
+				ct1.alpha = 0.0f;
+
+				firefight_draw_shaded_quad(&b0, &b1, &t1, &t0, &cb0, &cb1, &ct1, &ct0);
+
+				/* batched opaque glowing floor rim pulsing smoothly with the traveling wave */
+				rim0.alpha = 1.0f;
+				rim0.red = PIN((base_rgb.red + (bright_rgb.red - base_rgb.red) * mix0) * pulse, 0.0f, 1.0f);
+				rim0.green = PIN((base_rgb.green + (bright_rgb.green - base_rgb.green) * mix0) * pulse, 0.0f, 1.0f);
+				rim0.blue = PIN((base_rgb.blue + (bright_rgb.blue - base_rgb.blue) * mix0) * pulse, 0.0f, 1.0f);
+
+				rim1.alpha = 1.0f;
+				rim1.red = PIN((base_rgb.red + (bright_rgb.red - base_rgb.red) * mix1) * pulse, 0.0f, 1.0f);
+				rim1.green = PIN((base_rgb.green + (bright_rgb.green - base_rgb.green) * mix1) * pulse, 0.0f, 1.0f);
+				rim1.blue = PIN((base_rgb.blue + (bright_rgb.blue - base_rgb.blue) * mix1) * pulse, 0.0f, 1.0f);
+
+				b0.z += 0.01f;
+				b1.z += 0.01f;
+				rasterizer_debug_line_shaded(&b0, &b1, &rim0, &rim1);
+			}
+
+			/* 2) two staggered holographic scanline rings continuously rising & fading out */
+			for (ring_k = 0; ring_k < 2; ring_k++)
+			{
+				real raw_t = t_sec * rise_speed + (real)ring_k * 0.5f;
+				real rise_t = raw_t - (real)floor(raw_t);
+				real z_off = 0.07f + rise_t * 0.78f;
+				real env = (real)sin(rise_t * _pi);
+				real ring_alpha = 0.62f * env * pulse;
+
+				if (ring_alpha <= 0.02f)
+					continue;
+				for (index = 0; index < FIREFIGHT_ZONE_RING_SEGMENTS; index++)
+				{
+					short next = (short)((index + 1) % FIREFIGHT_ZONE_RING_SEGMENTS);
+					real a0 = (real)index * (_pi * 2.0f / (real)FIREFIGHT_ZONE_RING_SEGMENTS);
+					real a1 = (real)next * (_pi * 2.0f / (real)FIREFIGHT_ZONE_RING_SEGMENTS);
+					real w0 = 0.72f + 0.28f * (real)sin(a0 * 4.0f - orbit_rad);
+					real w1 = 0.72f + 0.28f * (real)sin(a1 * 4.0f - orbit_rad);
+					real_point3d p0 = firefight.zone_ring[index];
+					real_point3d p1 = firefight.zone_ring[next];
+					real_argb_color c0, c1;
+
+					p0.z += z_off;
+					p1.z += z_off;
+					c0.alpha = ring_alpha * w0;
+					c0.red = bright_rgb.red;
+					c0.green = bright_rgb.green;
+					c0.blue = bright_rgb.blue;
+					c1.alpha = ring_alpha * w1;
+					c1.red = bright_rgb.red;
+					c1.green = bright_rgb.green;
+					c1.blue = bright_rgb.blue;
+					rasterizer_debug_line_shaded(&p0, &p1, &c0, &c1);
+				}
 			}
 		}
 
-		/* central glowing holographic spire clamped cleanly to indoor ceilings */
-		spire_base.z += 0.15f;
+		/* 3) eight orbiting Bungie KotH upward double-chevrons gliding smoothly around
+		and ascending along the terrain-hugging perimeter */
+		for (chev_k = 0; chev_k < 8; chev_k++)
+		{
+			real raw_t = t_sec * rise_speed * 0.90f + (real)chev_k * 0.375f;
+			real chev_t = raw_t - (real)floor(raw_t);
+			real env = (real)sin(chev_t * _pi);
+			real u_center = orbit_seg + (real)chev_k * ((real)FIREFIGHT_ZONE_RING_SEGMENTS / 8.0f);
+			real z_mid = 0.16f + chev_t * 0.54f;
+			real_point3d p_left, p_apex, p_right, p_base;
+			real_argb_color col_apex, col_tip, col_fill_apex, col_fill_tip;
+
+			if (env <= 0.05f)
+				continue;
+
+			firefight_sample_zone_ring(u_center - 0.34f, &p_left);
+			firefight_sample_zone_ring(u_center, &p_apex);
+			firefight_sample_zone_ring(u_center + 0.34f, &p_right);
+			p_base = p_apex;
+
+			p_left.z += z_mid - 0.09f;
+			p_apex.z += z_mid + 0.07f;
+			p_right.z += z_mid - 0.09f;
+			p_base.z += z_mid - 0.04f;
+
+			col_fill_apex.alpha = 0.42f * env * pulse;
+			col_fill_apex.red = bright_rgb.red;
+			col_fill_apex.green = bright_rgb.green;
+			col_fill_apex.blue = bright_rgb.blue;
+			col_fill_tip.alpha = 0.0f;
+			col_fill_tip.red = base_rgb.red;
+			col_fill_tip.green = base_rgb.green;
+			col_fill_tip.blue = base_rgb.blue;
+			rasterizer_debug_triangle_shaded(&p_left, &p_apex, &p_base,
+				&col_fill_tip, &col_fill_apex, &col_fill_tip);
+			rasterizer_debug_triangle_shaded(&p_base, &p_apex, &p_right,
+				&col_fill_tip, &col_fill_apex, &col_fill_tip);
+
+			col_apex.alpha = 0.92f * env * pulse;
+			col_apex.red = bright_rgb.red;
+			col_apex.green = bright_rgb.green;
+			col_apex.blue = bright_rgb.blue;
+			col_tip.alpha = 0.14f * env * pulse;
+			col_tip.red = base_rgb.red;
+			col_tip.green = base_rgb.green;
+			col_tip.blue = base_rgb.blue;
+			rasterizer_debug_line_shaded(&p_left, &p_apex, &col_tip, &col_apex);
+			rasterizer_debug_line_shaded(&p_apex, &p_right, &col_apex, &col_tip);
+
+			/* delicate stacked upper echo chevron */
+			{
+				real_point3d e_left, e_apex, e_right;
+				real_argb_color echo_apex = col_apex;
+				real_argb_color echo_tip = col_tip;
+
+				firefight_sample_zone_ring(u_center - 0.25f, &e_left);
+				firefight_sample_zone_ring(u_center, &e_apex);
+				firefight_sample_zone_ring(u_center + 0.25f, &e_right);
+				e_left.z += z_mid + 0.03f;
+				e_apex.z += z_mid + 0.16f;
+				e_right.z += z_mid + 0.03f;
+				echo_apex.alpha *= 0.62f;
+				echo_tip.alpha *= 0.40f;
+				rasterizer_debug_line_shaded(&e_left, &e_apex, &echo_tip, &echo_apex);
+				rasterizer_debug_line_shaded(&e_apex, &e_right, &echo_apex, &echo_tip);
+			}
+		}
+
+		/* 4) central holographic spire with smooth vertical fade + ascending halo rings */
+		spire_base.z += 0.10f;
 		spire_top.z = firefight.zone_spire_top_z > spire_base.z + 0.5f ?
 			firefight.zone_spire_top_z : spire_base.z + 6.35f;
-		render_debug_line(TRUE, &spire_base, &spire_top, &border_color);
 		{
-			real half_w = 0.18f;
-			real_point3d p0 = spire_base, p1 = spire_base, p2 = spire_top, p3 = spire_top;
+			real_argb_color axis_bot, axis_top;
+			real_argb_color core_bot, core_top;
+			real_argb_color aura_bot, aura_top;
+			real_point3d p0, p1, p2, p3;
+			real w_core = 0.10f;
+			real w_aura = 0.24f;
+			real spire_span = MIN(spire_top.z - spire_base.z, 4.6f);
 
-			p0.x -= half_w; p1.x += half_w; p2.x += half_w; p3.x -= half_w;
-			render_debug_quadrilateral(TRUE, &p0, &p1, &p2, &p3, &spire_color);
+			axis_bot.alpha = 0.90f * pulse;
+			axis_bot.red = bright_rgb.red;
+			axis_bot.green = bright_rgb.green;
+			axis_bot.blue = bright_rgb.blue;
+			axis_top.alpha = 0.08f * pulse;
+			axis_top.red = base_rgb.red;
+			axis_top.green = base_rgb.green;
+			axis_top.blue = base_rgb.blue;
+			rasterizer_debug_line_shaded(&spire_base, &spire_top, &axis_bot, &axis_top);
+
+			core_bot.alpha = 0.46f * pulse;
+			core_bot.red = bright_rgb.red;
+			core_bot.green = bright_rgb.green;
+			core_bot.blue = bright_rgb.blue;
+			core_top = core_bot;
+			core_top.alpha = 0.0f;
+
+			aura_bot.alpha = 0.22f * pulse;
+			aura_bot.red = base_rgb.red;
+			aura_bot.green = base_rgb.green;
+			aura_bot.blue = base_rgb.blue;
+			aura_top = aura_bot;
+			aura_top.alpha = 0.0f;
+
 			p0 = spire_base; p1 = spire_base; p2 = spire_top; p3 = spire_top;
-			p0.y -= half_w; p1.y += half_w; p2.y += half_w; p3.y -= half_w;
-			render_debug_quadrilateral(TRUE, &p0, &p1, &p2, &p3, &spire_color);
+			p0.x -= w_aura; p1.x += w_aura; p2.x += w_aura; p3.x -= w_aura;
+			firefight_draw_shaded_quad(&p0, &p1, &p2, &p3, &aura_bot, &aura_bot, &aura_top, &aura_top);
+			p0 = spire_base; p1 = spire_base; p2 = spire_top; p3 = spire_top;
+			p0.y -= w_aura; p1.y += w_aura; p2.y += w_aura; p3.y -= w_aura;
+			firefight_draw_shaded_quad(&p0, &p1, &p2, &p3, &aura_bot, &aura_bot, &aura_top, &aura_top);
+
+			p0 = spire_base; p1 = spire_base; p2 = spire_top; p3 = spire_top;
+			p0.x -= w_core; p1.x += w_core; p2.x += w_core; p3.x -= w_core;
+			firefight_draw_shaded_quad(&p0, &p1, &p2, &p3, &core_bot, &core_bot, &core_top, &core_top);
+			p0 = spire_base; p1 = spire_base; p2 = spire_top; p3 = spire_top;
+			p0.y -= w_core; p1.y += w_core; p2.y += w_core; p3.y -= w_core;
+			firefight_draw_shaded_quad(&p0, &p1, &p2, &p3, &core_bot, &core_bot, &core_top, &core_top);
+
+			/* two ascending beacon halo rings climbing the central spire */
+			if (spire_span > 0.6f)
+			{
+				for (ring_k = 0; ring_k < 2; ring_k++)
+				{
+					real raw_t = t_sec * rise_speed * 0.72f + (real)ring_k * 0.5f;
+					real rt = raw_t - (real)floor(raw_t);
+					real env = (real)sin(rt * _pi);
+					real rz = spire_base.z + rt * spire_span;
+					real rr = 0.24f + 0.14f * (1.0f - rt);
+					real_argb_color rcol;
+					short seg;
+
+					if (env <= 0.04f)
+						continue;
+					rcol.alpha = 0.72f * env * pulse;
+					rcol.red = bright_rgb.red;
+					rcol.green = bright_rgb.green;
+					rcol.blue = bright_rgb.blue;
+					for (seg = 0; seg < 12; seg++)
+					{
+						real a0 = (real)seg * (_pi * 2.0f / 12.0f) + orbit_rad * 0.4f;
+						real a1 = (real)((seg + 1) % 12) * (_pi * 2.0f / 12.0f) + orbit_rad * 0.4f;
+						real_point3d q0, q1;
+
+						q0.x = spire_base.x + (real)cos(a0) * rr;
+						q0.y = spire_base.y + (real)sin(a0) * rr;
+						q0.z = rz;
+						q1.x = spire_base.x + (real)cos(a1) * rr;
+						q1.y = spire_base.y + (real)sin(a1) * rr;
+						q1.z = rz;
+						rasterizer_debug_line_shaded(&q0, &q1, &rcol, &rcol);
+					}
+				}
+			}
 		}
 		return;
 	}
 
-	/* Fortress prep preview: light pulsing perimeter around player 0 before lock-in */
+	/* Fortress prep preview: animated emerald-cyan gradient halo around player 0 before lock-in */
 	if (firefight.mode == _firefight_mode_fortress &&
 		!firefight.zone_locked &&
 		firefight.phase == _firefight_phase_prep)
 	{
 		real_point3d players[1];
-		real_argb_color preview_color;
+		real orbit_rad = t_sec * 1.8f;
 
 		if (firefight_living_players(players, NULL, 1) <= 0)
 			return;
-		preview_color.alpha = 1.0f;
-		preview_color.red = 0.25f * pulse;
-		preview_color.green = 0.95f * pulse;
-		preview_color.blue = 0.65f * pulse;
 
 		for (index = 0; index < FIREFIGHT_ZONE_RING_SEGMENTS; index++)
 		{
+			short next = (short)((index + 1) % FIREFIGHT_ZONE_RING_SEGMENTS);
 			real a0 = (real)index * (_pi * 2.0f / (real)FIREFIGHT_ZONE_RING_SEGMENTS);
-			real a1 = (real)((index + 1) % FIREFIGHT_ZONE_RING_SEGMENTS) *
-				(_pi * 2.0f / (real)FIREFIGHT_ZONE_RING_SEGMENTS);
-			real_point3d p0, p1;
+			real a1 = (real)next * (_pi * 2.0f / (real)FIREFIGHT_ZONE_RING_SEGMENTS);
+			real w0 = 0.65f + 0.35f * (real)sin(a0 * 4.0f - orbit_rad);
+			real w1 = 0.65f + 0.35f * (real)sin(a1 * 4.0f - orbit_rad);
+			real_point3d b0, b1, t0, t1;
+			real_argb_color cb0, cb1, ct, rim0, rim1;
 
-			p0.x = players[0].x + (real)cos(a0) * FIREFIGHT_ZONE_RADIUS;
-			p0.y = players[0].y + (real)sin(a0) * FIREFIGHT_ZONE_RADIUS;
-			p0.z = players[0].z + 0.18f;
-			p1.x = players[0].x + (real)cos(a1) * FIREFIGHT_ZONE_RADIUS;
-			p1.y = players[0].y + (real)sin(a1) * FIREFIGHT_ZONE_RADIUS;
-			p1.z = players[0].z + 0.18f;
-			render_debug_line(TRUE, &p0, &p1, &preview_color);
+			b0.x = players[0].x + (real)cos(a0) * FIREFIGHT_ZONE_RADIUS;
+			b0.y = players[0].y + (real)sin(a0) * FIREFIGHT_ZONE_RADIUS;
+			b0.z = players[0].z + 0.08f;
+			b1.x = players[0].x + (real)cos(a1) * FIREFIGHT_ZONE_RADIUS;
+			b1.y = players[0].y + (real)sin(a1) * FIREFIGHT_ZONE_RADIUS;
+			b1.z = players[0].z + 0.08f;
+			t0 = b0; t0.z += 0.38f;
+			t1 = b1; t1.z += 0.38f;
+
+			cb0.alpha = 0.32f * pulse * w0;
+			cb0.red = 0.16f; cb0.green = 0.94f; cb0.blue = 0.72f;
+			cb1.alpha = 0.32f * pulse * w1;
+			cb1.red = 0.16f; cb1.green = 0.94f; cb1.blue = 0.72f;
+			ct = cb0; ct.alpha = 0.0f;
+			firefight_draw_shaded_quad(&b0, &b1, &t1, &t0, &cb0, &cb1, &ct, &ct);
+
+			rim0.alpha = 1.0f;
+			rim0.red = 0.25f * pulse * w0;
+			rim0.green = 0.98f * pulse * w0;
+			rim0.blue = 0.76f * pulse * w0;
+			rim1.alpha = 1.0f;
+			rim1.red = 0.25f * pulse * w1;
+			rim1.green = 0.98f * pulse * w1;
+			rim1.blue = 0.76f * pulse * w1;
+			rasterizer_debug_line_shaded(&b0, &b1, &rim0, &rim1);
 		}
 	}
 }
@@ -4974,23 +5566,48 @@ void firefight_draw_hud(
 			line, 0.72f, 0.94f, 1.0f);
 		rasterizer_text_set_scale(1.0f, 0.0f, 0.0f);
 
-		if (firefight.zone_breached)
 		{
 			short alert_top = (short)(box.y1 + 3);
-			rectangle2d alert_box;
 
-			alert_box.x0 = left;
-			alert_box.y0 = alert_top;
-			alert_box.x1 = (short)(left + box_w);
-			alert_box.y1 = (short)(alert_top + box_h);
-			draw_quad(&alert_box, 0xB8581408);
-			snprintf(line, sizeof(line), "PERIMETER BREACHED (%d %s IN ZONE!)",
-				(int)firefight.zone_breach_count,
-				firefight.zone_breach_count == 1 ? "HOSTILE" : "HOSTILES");
-			rasterizer_text_set_scale(scale, (real)left, (real)alert_top);
-			firefight_draw_hud_row(font_index, left, alert_top, width, line_height, 0, 2,
-				line, 1.0f, 0.76f, 0.32f);
-			rasterizer_text_set_scale(1.0f, 0.0f, 0.0f);
+			if (firefight.zone_abandoned)
+			{
+				long ticks_left = FIREFIGHT_ZONE_ABANDON_LIMIT_TICKS - firefight.zone_abandon_ticks;
+				long secs = ticks_left > 0 ?
+					(ticks_left + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND : 1;
+				rectangle2d alert_box;
+
+				alert_box.x0 = left;
+				alert_box.y0 = alert_top;
+				alert_box.x1 = (short)(left + box_w);
+				alert_box.y1 = (short)(alert_top + box_h);
+				draw_quad(&alert_box, 0xCC5C3404);
+				snprintf(line, sizeof(line), "RETURN TO ZONE!  %lds  (%s)",
+					secs,
+					firefight.lives <= 1 ? "LAST LIFE!" : "-1 LIFE");
+				rasterizer_text_set_scale(scale, (real)left, (real)alert_top);
+				firefight_draw_hud_row(font_index, left, alert_top, width, line_height, 0, 2,
+					line, 1.0f, 0.90f, 0.28f);
+				rasterizer_text_set_scale(1.0f, 0.0f, 0.0f);
+				alert_top = (short)(alert_box.y1 + 3);
+			}
+
+			if (firefight.zone_breached)
+			{
+				rectangle2d alert_box;
+
+				alert_box.x0 = left;
+				alert_box.y0 = alert_top;
+				alert_box.x1 = (short)(left + box_w);
+				alert_box.y1 = (short)(alert_top + box_h);
+				draw_quad(&alert_box, 0xB8581408);
+				snprintf(line, sizeof(line), "PERIMETER BREACHED (%d %s IN ZONE!)",
+					(int)firefight.zone_breach_count,
+					firefight.zone_breach_count == 1 ? "HOSTILE" : "HOSTILES");
+				rasterizer_text_set_scale(scale, (real)left, (real)alert_top);
+				firefight_draw_hud_row(font_index, left, alert_top, width, line_height, 0, 2,
+					line, 1.0f, 0.76f, 0.32f);
+				rasterizer_text_set_scale(1.0f, 0.0f, 0.0f);
+			}
 		}
 	}
 }
@@ -5068,6 +5685,7 @@ void firefight_initialize_for_new_map(
 		FIREFIGHT_PREP_TICKS;
 	firefight.phase_end_tick = game_time_get() + prep_ticks;
 	firefight.last_countdown_second = 99;
+	firefight.last_abandon_second = 99;
 	firefight.rng ^= (unsigned long)game_difficulty_level_get() * 2654435761UL ^
 		(unsigned long)firefight.spawn_point_count * 40503UL ^ (unsigned long)total_variants * 1337UL;
 	firefight_pick_start_arena();
@@ -5202,6 +5820,8 @@ void firefight_update(
 	firefight_update_spawn_beams(now);
 	firefight_update_fx_beams();
 	firefight_update_zone_breach(now);
+	if (firefight_update_zone_presence())
+		return;
 	firefight_update_navpoints();
 
 	if (now >= firefight.next_rally_tick)
@@ -5312,6 +5932,9 @@ void firefight_update(
 			firefight_clear_navpoints();
 			firefight.zone_breached = FALSE;
 			firefight.zone_breach_count = 0;
+			firefight.zone_abandoned = FALSE;
+			firefight.zone_abandon_ticks = 0;
+			firefight.last_abandon_second = 99;
 			firefight.score += (long)firefight.wave * 500L + zone_bonus;
 			firefight.total_zone_bonus += zone_bonus;
 			firefight_update_and_save_records(TRUE);
@@ -5618,31 +6241,6 @@ boolean firefight_handle_team_wipe(
 
 	/* out of lives: enter Game Over summary phase, save highscores, then return
 	cleanly to Multiplayer Lobby (co-op host) or Main Menu (solo) */
-	firefight_clear_navpoints();
-	firefight_clear_zone_marker();
-	firefight.zone_locked = FALSE;
-	ai_erase(NONE, NONE, NONE, FALSE);
-	firefight.enemy_count = 0;
-	firefight.beam_count = 0;
-	firefight.fx_beam_count = 0;
-	firefight.ally_count = 0;
-	firefight.supply_health_pack_count = 0;
-	firefight.remaining_to_spawn = 0;
-	firefight_update_and_save_records(FALSE);
-
-	/* keep players upright in VR while viewing the Game Over summary card */
-	players_respawn_at_checkpoint();
-	firefight.phase = _firefight_phase_game_over;
-	firefight.phase_end_tick = game_time_get() + FIREFIGHT_GAME_OVER_TICKS;
-	firefight.game_over_exited = FALSE;
-	firefight_play_cue(_firefight_cue_breach);
-
-	snprintf(message, sizeof(message),
-		"FIREFIGHT OVER! Wave %d | Kills: %ld | Score: %ld%s",
-		(int)firefight.wave,
-		firefight.kills,
-		firefight.score,
-		(firefight.new_wave_record || firefight.new_score_record) ? " [NEW RECORD!]" : "");
-	firefight_announce(message);
+	firefight_enter_game_over(NULL);
 	return TRUE;
 }

@@ -46,7 +46,9 @@ boolean firefight_ally_guard_point(
 or stay near players instead of pursuing hidden stragglers (action_search.c,
 action_uncover.c) */
 boolean firefight_ally_holds_position(long actor_index);
-/* draws the 3D perimeter ring, beacon and enemy spawn beams (render.c) */
+/* submits the native King of the Hill hill_shader transparent pass when available (render.c) */
+void firefight_render_zone_transparent(void);
+/* draws the 3D animated perimeter ring, beacon and enemy spawn beams (render.c) */
 void firefight_render_zone_visual(void);
 /* draws the compact HUD status strip and Game Over summary card (hud.c) */
 void firefight_draw_hud(short local_player_index);
