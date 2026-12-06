@@ -2315,6 +2315,10 @@ void ui_widget_delete(
 		"c:\\halo\\SOURCE\\interface\\ui_widget.c",
 		469,
 		widget && widget_globals.initialized);
+	/* port: guard against re-entering ui_widget_delete when a _widget_event_deleted
+	handler launches a widget (e.g. Save & Quit's warning_saving_file_screen) */
+	if (widget->delete_recursion_lock)
+		return;
 	if (column_remembered_list == widget || column_remembered_row == widget)
 	{
 		column_remembered_list = NULL;
@@ -7962,11 +7966,14 @@ enum
 	_vr_option_body,
 	_vr_option_fingers,
 	_vr_option_voice_chat,
+	_vr_option_firefight,
+	_vr_option_firefight_allies,
 	/* (the game's actions on the buttons, HALO_VR_ACTION_*'s order) */
 	_vr_option_button_first,
 	_vr_option_button_last = _vr_option_button_first + HALO_VR_ACTION_COUNT - 1,
 	_vr_option_buttons_reset,
 	_vr_option_graphics,
+	_vr_option_model_detail,
 	_vr_option_foveation,
 	_vr_option_refresh_rate,
 	_vr_option_refresh_auto,
@@ -8014,7 +8021,7 @@ static short const vr_option_pages[NUMBER_OF_VR_OPTION_PAGES][VR_OPTIONS_PER_PAG
 {
 	{ _vr_option_handedness, _vr_option_mirror_controls, _vr_option_laser, _vr_option_crosshair,
 		_vr_option_motion_tracker, _vr_option_body, _vr_option_fingers, _vr_option_wheel,
-		_vr_option_voice_chat, NONE, NONE, NONE },
+		_vr_option_voice_chat, _vr_option_firefight, _vr_option_firefight_allies, NONE },
 	{ _vr_option_turning, _vr_option_snap_angle, _vr_option_smooth_speed, _vr_option_vignette,
 		_vr_option_foot_vignette, _vr_option_foot_vignette_strength,
 		NONE, NONE, NONE, NONE, NONE, NONE },
@@ -8023,8 +8030,8 @@ static short const vr_option_pages[NUMBER_OF_VR_OPTION_PAGES][VR_OPTIONS_PER_PAG
 		_vr_option_button_first + HALO_VR_ACTION_CROUCH, _vr_option_button_first + HALO_VR_ACTION_ZOOM,
 		_vr_option_button_first + HALO_VR_ACTION_MELEE, _vr_option_button_first + HALO_VR_ACTION_TALK,
 		_vr_option_buttons_reset, _vr_option_controls, NONE, NONE },
-	{ _vr_option_graphics, _vr_option_foveation, _vr_option_refresh_rate, _vr_option_refresh_auto,
-		_vr_option_resolution, _vr_option_quit, NONE, NONE, NONE, NONE, NONE, NONE },
+	{ _vr_option_graphics, _vr_option_model_detail, _vr_option_foveation, _vr_option_refresh_rate,
+		_vr_option_refresh_auto, _vr_option_resolution, _vr_option_quit, NONE, NONE, NONE, NONE, NONE },
 };
 
 /* the page a row is on, and its place there */
@@ -8285,6 +8292,23 @@ static short ui_vr_options_graphics(
 	return 1;
 }
 
+static char const *const vr_model_detail_values[] = { "stock", "native", "highest" };
+static char const *const vr_model_detail_names[] = { "Stock", "Native", "Highest" };
+
+static short ui_vr_options_model_detail(
+	void)
+{
+	char const *detail = config_string("display.model_detail");
+	short index;
+
+	for (index = 0; index < (short)NUMBEROF(vr_model_detail_values); index++)
+	{
+		if (detail && strcmp(detail, vr_model_detail_values[index]) == 0)
+			return index;
+	}
+	return 0;
+}
+
 /* the refresh rates the headset offers, in order, and which of them
 vr.refresh_rate chooses (the highest at or below it; 0 asks for the
 highest); 0 rates where it lets none be chosen (SteamVR: SteamOS's) */
@@ -8344,6 +8368,7 @@ static boolean ui_vr_options_screen(
 	headset with debug.vr_options, to check the pages) */
 	return (halo_vr_active() || config_boolean("debug.vr_options")) && screen && screen->name &&
 		(main_menu_screen_is_active() || strstr(screen->name, "pause_game") != NULL ||
+			strstr(screen->name, "server_settings_screen") != NULL ||
 			strcmp(screen->name, "main_menu") == 0);
 }
 
@@ -8421,9 +8446,48 @@ static void ui_vr_options_change(
 		config_write("audio.voice_chat", vr_voice_chats[(ui_vr_options_voice_chat() + change +
 			(short)NUMBEROF(vr_voice_chats)) % (short)NUMBEROF(vr_voice_chats)]);
 		break;
+	case _vr_option_firefight:
+	{
+		static char const *const ff_modes[] = { NULL, "survival", "fortress", "zone" };
+		short idx = 0;
+
+		if (config_boolean("game.firefight"))
+		{
+			char const *mode = config_string("game.firefight_mode");
+
+			idx = 1;
+			if (mode && !csstrcasecmp(mode, "fortress"))
+				idx = 2;
+			else if (mode && !csstrcasecmp(mode, "zone"))
+				idx = 3;
+		}
+		idx = (short)((idx + change + (short)NUMBEROF(ff_modes)) % (short)NUMBEROF(ff_modes));
+		config_write_boolean("game.firefight", idx != 0);
+		if (idx != 0)
+			config_write("game.firefight_mode", ff_modes[idx]);
+		break;
+	}
+	case _vr_option_firefight_allies:
+	{
+		static long const ally_counts[] = { 0, 2, 4, 6 };
+		long current = config_integer("game.firefight_allies");
+		short idx = 0;
+		char text[16];
+
+		while (idx + 1 < (short)NUMBEROF(ally_counts) && ally_counts[idx] < current)
+			idx++;
+		idx = (short)((idx + change + (short)NUMBEROF(ally_counts)) % (short)NUMBEROF(ally_counts));
+		snprintf(text, sizeof(text), "%ld", ally_counts[idx]);
+		config_write("game.firefight_allies", text);
+		break;
+	}
 	case _vr_option_graphics:
 		config_write("vr.graphics", vr_graphics_presets[(ui_vr_options_graphics() + change +
 			(short)NUMBEROF(vr_graphics_presets)) % (short)NUMBEROF(vr_graphics_presets)]);
+		break;
+	case _vr_option_model_detail:
+		config_write("display.model_detail", vr_model_detail_values[(ui_vr_options_model_detail() + change +
+			(short)NUMBEROF(vr_model_detail_values)) % (short)NUMBEROF(vr_model_detail_values)]);
 		break;
 	case _vr_option_foveation:
 		config_write("vr.foveation", vr_foveation_levels[(ui_vr_options_foveation() + change +
@@ -9140,9 +9204,40 @@ static void ui_vr_options_render(
 			label = "Voice chat";
 			snprintf(value, sizeof(value), "%s", vr_voice_chat_names[ui_vr_options_voice_chat()]);
 			break;
+		case _vr_option_firefight:
+		{
+			char const *mode = config_string("game.firefight_mode");
+
+			label = "Firefight (campaign)";
+			if (!config_boolean("game.firefight"))
+				snprintf(value, sizeof(value), "Off");
+			else if (mode && !csstrcasecmp(mode, "fortress"))
+				snprintf(value, sizeof(value), "Fortress");
+			else if (mode && !csstrcasecmp(mode, "zone"))
+				snprintf(value, sizeof(value), "Defend Zone");
+			else
+				snprintf(value, sizeof(value), "Survival");
+			break;
+		}
+		case _vr_option_firefight_allies:
+		{
+			long allies = config_integer("game.firefight_allies");
+
+			label = "Firefight allies";
+			if (allies <= 0)
+				snprintf(value, sizeof(value), "Off");
+			else
+				snprintf(value, sizeof(value), "%ld Marines", allies);
+			unused = !config_boolean("game.firefight");
+			break;
+		}
 		case _vr_option_graphics:
 			label = "Graphics";
 			snprintf(value, sizeof(value), "%s", vr_graphics_names[ui_vr_options_graphics()]);
+			break;
+		case _vr_option_model_detail:
+			label = "Model detail";
+			snprintf(value, sizeof(value), "%s", vr_model_detail_names[ui_vr_options_model_detail()]);
 			break;
 		case _vr_option_foveation:
 			/* (dim where the GPU has none: the Steam Frame's) */
@@ -10510,9 +10605,13 @@ static void widget_instance_process_one_event_recursive(
 		"c:\\halo\\SOURCE\\interface\\ui_widget.c",
 		3067,
 		widget && definition && event && return_widget_deleted);
-	if (event->type == _event_type_button &&
+	/* port: left thumbstick navigation clears pointer-focus too, so lists scroll
+	past their visible rows on controllers without a d-pad (Quest Touch) */
+	if ((event->type == _event_type_button &&
 		event->data.button.index >= _widget_event_dpad_up &&
-		event->data.button.index <= _widget_event_dpad_right)
+		event->data.button.index <= _widget_event_dpad_right) ||
+		(event->type == _event_type_left_stick &&
+		(event->data.stick.x != 0 || event->data.stick.y != 0)))
 	{
 		ui_mouse_focused_last = FALSE;
 		/* port: (ui_mouse_hovered_last) */

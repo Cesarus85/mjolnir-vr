@@ -3431,10 +3431,20 @@ int halo_ui_pointer_update(int menus_active, struct halo_ui_pointer *pointer)
 	if (halo_vr_active())
 	{
 		int x, y, click_x, click_y, moved, clicks;
+		int wheel;
 
 		platform_ui_pointer_set_active(FALSE);
-		if (!menus_active || !halo_vr_menu_pointer(&x, &y, &click_x, &click_y, &moved, &clicks))
+		if (!menus_active)
 			return 0;
+		wheel = halo_vr_menu_wheel();
+		if (!halo_vr_menu_pointer(&x, &y, &click_x, &click_y, &moved, &clicks))
+		{
+			if (!wheel)
+				return 0;
+			memset(pointer, 0, sizeof(*pointer));
+			pointer->wheel_steps = (signed char)wheel;
+			return 1;
+		}
 		memset(pointer, 0, sizeof(*pointer));
 		pointer->x = (short)(x - (halo_screen_width() - 640) / 2);
 		pointer->y = (short)y;
@@ -3442,6 +3452,7 @@ int halo_ui_pointer_update(int menus_active, struct halo_ui_pointer *pointer)
 		pointer->click_y = (short)click_y;
 		pointer->moved = (unsigned char)(moved != 0);
 		pointer->left_clicks = (unsigned char)(clicks < 255 ? clicks : 255);
+		pointer->wheel_steps = (signed char)wheel;
 		return 1;
 	}
 #endif

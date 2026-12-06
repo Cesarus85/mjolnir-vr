@@ -32,6 +32,7 @@ symbols in this file:
 #include "objects/objects.h"
 #include "units/vehicle_definitions.h"
 #include "units/vehicles.h"
+#include "firefight.h" /* port: port/linux/game/firefight.c */
 
 /* ---------- constants */
 
@@ -139,6 +140,30 @@ action_fight_perform(
 
 		if (!actor->input.vehicle_passenger)
 		{
+			/* port: Firefight allied Marines move to players/fortress even mid-combat
+			instead of seeking firing positions from an unrelated encounter */
+			{
+				real_point3d rally_point;
+				long rally_surface;
+				real rally_radius;
+
+				if (firefight_ally_guard_point(actor_index, &rally_point, &rally_surface, &rally_radius))
+				{
+					real dist_sq = distance_squared3d(&actor->input.position.body_position, &rally_point);
+
+					if (dist_sq > (rally_radius + 1.2f) * (rally_radius + 1.2f))
+					{
+						actor->orders.move.override_movement_type = _actor_movement_type_combat;
+						actor_move_to_point(actor_index, &rally_point, rally_surface, NONE);
+					}
+					else
+					{
+						actor_move_halt(actor_index);
+					}
+					goto update_unreachable;
+				}
+			}
+
 			if (actor->emotions.defensive_crouch &&
 				TEST_FLAG(definition->flags, 5))
 			{

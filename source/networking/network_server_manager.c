@@ -485,6 +485,7 @@ symbols in this file:
 #include "server_director.h" /* port: port/linux/game/server_director.c */
 #include "bots.h" /* port: port/linux/game/bots.c */
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
+#include "firefight.h" /* port: port/linux/game/firefight.c */
 
 /* port: internet play's Discord presence (port/linux/src/p2p.c), and the
 server browser's listing of a public game (p2p_lobby.c) */
@@ -1637,13 +1638,19 @@ static void network_game_server_list(
 	listing_text(name, sizeof(name), game->name, NUMBEROF(game->name));
 	listing_text(gametype, sizeof(gametype), game->variant.human_readable_game_description,
 		NUMBEROF(game->variant.human_readable_game_description));
-	/* co-op: add the difficulty */
+	/* co-op: add the difficulty (or advertise Firefight in the server browser) */
 	if (!game->variant.game_engine_index && game->difficulty >= 0 && game->difficulty < 4)
 	{
 		static char const *const difficulty_names[] = { "Easy", "Normal", "Heroic", "Legendary" };
-		size_t length = strlen(gametype);
+		size_t length;
 
-		snprintf(gametype + length, sizeof(gametype) - length, " %s", difficulty_names[game->difficulty]);
+		if (firefight_enabled())
+			snprintf(gametype, sizeof(gametype), "%s %s", firefight_mode_label(), difficulty_names[game->difficulty]);
+		else
+		{
+			length = strlen(gametype);
+			snprintf(gametype + length, sizeof(gametype) - length, " %s", difficulty_names[game->difficulty]);
+		}
 	}
 	/* port: numeric Workshop filenames retain their identity for joining;
 	 * the listing shows the authored title through its existing text field. */
@@ -1808,7 +1815,12 @@ boolean network_game_server_idle(
 		}
 		mode[index] = 0;
 		/* (a game type without a name of its own: its kind's) */
-		if (!mode[0])
+		if (!server->game.variant.game_engine_index && firefight_enabled())
+		{
+			csstrncpy(mode, firefight_mode_label(), sizeof(mode) - 1);
+			mode[sizeof(mode) - 1] = 0;
+		}
+		else if (!mode[0])
 		{
 			static char const *const kinds[] = { "", "CTF", "Slayer", "Oddball", "King of the Hill", "Race" };
 			long kind = server->game.variant.game_engine_index;

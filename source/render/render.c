@@ -82,6 +82,7 @@ symbols in this file:
 #include "interface/interface.h"
 #include "editor_stubs.h"
 #include "render_debug.h"
+#include "firefight.h" /* port: port/linux/game/firefight.c */
 #include "objects/object_lights_rendering.h"
 #include "effects/particle_systems.h"
 #include "effects/weather_particle_systems.h"
@@ -435,6 +436,9 @@ static void render_window(
 		structure_render_transparent_geometry();
 		structure_render_fog();
 		game_engine_post_rasterize_objects();
+		/* port: native KotH shader pass for Firefight zones when the map includes hill_shader */
+		if (!ui_widgets_menus_active())
+			firefight_render_zone_transparent();
 		weather_particle_systems_render();
 		render_particles();
 		particle_systems_render();
@@ -494,6 +498,9 @@ static void render_window(
 	if (render_vr_eye_pass)
 		render_vr_laser(local_player_index);
 #endif
+	/* port: world-space 3D perimeter ring & beacon for Firefight Fortress / Defend Zone */
+	if (!ui_widgets_menus_active())
+		firefight_render_zone_visual();
 	render_camera_debug_frustum(&render.camera, &render.frustum);
 	render_debug();
 	editor_render();

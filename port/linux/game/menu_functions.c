@@ -131,6 +131,7 @@ void event_manager_post_button(short controller_index, short button_index);
 int config_text(char const *name, char *text, unsigned int size);
 int config_write(char const *name, char const *value);
 int config_boolean(char const *name);
+long config_integer(char const *name);
 int config_default(char const *name, char *text, unsigned int size);
 char const *config_string(char const *name);
 void platform_display_apply(void);
@@ -1048,6 +1049,7 @@ enum
 {
 	MAP_KIND_SINGLEPLAYER,
 	MAP_KIND_MULTIPLAYER,
+	MAP_KIND_FIREFIGHT,
 	MAP_KIND_CUSTOM_SINGLEPLAYER,
 	MAP_KIND_CUSTOM_MULTIPLAYER,
 	MAP_KIND_MCC_SINGLEPLAYER,
@@ -1063,7 +1065,7 @@ short ui_widget_port_multiplayer_maps(char const *const **names, short *last_use
 
 static boolean map_kind_singleplayer(short kind)
 {
-	if (kind == MAP_KIND_MCC_SINGLEPLAYER)
+	if (kind == MAP_KIND_MCC_SINGLEPLAYER || kind == MAP_KIND_FIREFIGHT)
 		return TRUE;
 	return kind == MAP_KIND_SINGLEPLAYER || kind == MAP_KIND_CUSTOM_SINGLEPLAYER;
 }
@@ -1430,6 +1432,20 @@ static boolean mcc_solo_back(struct widget_instance *list, boolean *widget_delet
 	return TRUE;
 }
 
+/* curated Firefight (Beta) campaign arenas (solo level indices):
+1=Halo (a30), 2=Truth & Reconciliation (a50), 3=Silent Cartographer (b30),
+4=Assault on the Control Room (b40), 5=343 Guilty Spark (c10),
+6=The Library (c20), 7=Two Betrayals (c40).
+Excludes script-gated narrow ship interiors (a10, d20, d40). */
+static short const firefight_solo_levels[] = { 1, 2, 3, 4, 5, 6, 7 };
+
+static short firefight_solo_level_index(short entry)
+{
+	if (entry < 0 || entry >= (short)NUMBEROF(firefight_solo_levels))
+		return firefight_solo_levels[0];
+	return firefight_solo_levels[entry];
+}
+
 /* a map list's entries of a kind (the Map screen's difficulties aside) */
 static short map_kind_count(short kind, short multiplayer_map_count)
 {
@@ -1437,6 +1453,8 @@ static short map_kind_count(short kind, short multiplayer_map_count)
 	{
 	case MAP_KIND_SINGLEPLAYER:
 		return NUMBER_OF_SINGLE_PLAYER_LEVELS;
+	case MAP_KIND_FIREFIGHT:
+		return (short)NUMBEROF(firefight_solo_levels);
 	case MAP_KIND_MULTIPLAYER:
 		return xbox_multiplayer_map_count(multiplayer_map_count);
 	case MAP_KIND_CUSTOM_SINGLEPLAYER:
@@ -1514,6 +1532,11 @@ static void level_row_text(short level, wchar_t *text)
 	string_get("pc\\main_menu\\map_list", campaign.levels[level].available ? level : LEVEL_UNAVAILABLE, text);
 }
 
+static void level_firefight_row_text(short level, wchar_t *text)
+{
+	string_get("pc\\main_menu\\map_list", firefight_solo_level_index(level), text);
+}
+
 /* "solo map list update" */
 static void level_list_update(struct widget_instance *list)
 {
@@ -1544,11 +1567,12 @@ static void level_list_update(struct widget_instance *list)
 	count = map_kind_count(kind, level_list.map_count);
 	entry = map_kind_rows_update(list, &level_list.first, count,
 		kind == MAP_KIND_SINGLEPLAYER ? level_row_text :
+		kind == MAP_KIND_FIREFIGHT ? level_firefight_row_text :
 		kind == MAP_KIND_MULTIPLAYER ? multiplayer_map_text :
 		kind == MAP_KIND_CUSTOM_SINGLEPLAYER ? custom_campaign_map_text : custom_multiplayer_map_text);
 	if (entry != NONE)
 		level_list.chosen = entry;
-	if (kind != MAP_KIND_SINGLEPLAYER)
+	if (kind != MAP_KIND_SINGLEPLAYER && kind != MAP_KIND_FIREFIGHT)
 	{
 		map_description_show(description, NONE,
 			level_list.chosen < count ? map_kind_display_index(kind, level_list.chosen) : NONE);
@@ -1556,12 +1580,13 @@ static void level_list_update(struct widget_instance *list)
 		return;
 	}
 	map_description_show(description, 0, NONE);
-	campaign.shown_level = level_list.chosen;
-	level = campaign.shown_level;
-	if (!campaign.levels[level].available)
+	level = kind == MAP_KIND_FIREFIGHT ? firefight_solo_level_index(level_list.chosen) : level_list.chosen;
+	campaign.shown_level = level;
+	if (kind == MAP_KIND_SINGLEPLAYER && !campaign.levels[level].available)
 		level = LEVEL_UNAVAILABLE;
-	level_description(description, "replay_level", level, level == campaign.saved_level,
-		level == LEVEL_UNAVAILABLE ? NULL : campaign.levels[level].finished, NONE);
+	level_description(description, "replay_level", level,
+		kind == MAP_KIND_SINGLEPLAYER && level == campaign.saved_level,
+		kind == MAP_KIND_FIREFIGHT || level == LEVEL_UNAVAILABLE ? NULL : campaign.levels[level].finished, NONE);
 	profile_name_show(description);
 }
 
@@ -1582,8 +1607,19 @@ static boolean level_choose(struct widget_instance *list, short controller)
 	if (map_kind_mcc(level_list.kind))
 		return mcc_solo_choose(controller);
 
-	if (level_list.kind != MAP_KIND_SINGLEPLAYER && (level_list.chosen < 0 || level_list.chosen >= count))
+	if (level_list.kind != MAP_KIND_SINGLEPLAYER && level_list.kind != MAP_KIND_FIREFIGHT &&
+		(level_list.chosen < 0 || level_list.chosen >= count))
 		return campaign_fail();
+	if (level_list.kind == MAP_KIND_FIREFIGHT)
+	{
+		if (level_list.chosen < 0 || level_list.chosen >= (short)NUMBEROF(firefight_solo_levels))
+			return campaign_fail();
+		if (!config_boolean("game.firefight"))
+			config_write("game.firefight", "true");
+		main_set_map_name(main_get_solo_level_name(firefight_solo_level_index(level_list.chosen)));
+		main_defer_map_map_change();
+		return TRUE;
+	}
 	if (level_list.kind == MAP_KIND_MULTIPLAYER || level_list.kind == MAP_KIND_CUSTOM_MULTIPLAYER)
 	{
 		struct player_profile profile;
@@ -1607,6 +1643,8 @@ static boolean level_choose(struct widget_instance *list, short controller)
 	}
 	if (level < 0 || level >= NUMBER_OF_SINGLE_PLAYER_LEVELS || !campaign.levels[level].available)
 		return campaign_fail();
+	if (config_boolean("game.firefight"))
+		config_write("game.firefight", "false");
 	/* (not yet: setting it at the main menu changes map, as the Xbox's has it
 	not) */
 	main_set_map_name(main_get_solo_level_name(level));
@@ -4149,7 +4187,8 @@ static void map_list_update(struct widget_instance *list)
 	}
 	else
 	entry = map_kind_rows_update(list, &map_list.first, count, map_list.step == MAP_STEP_DIFFICULTIES ?
-		map_difficulty_text : kind == MAP_KIND_SINGLEPLAYER ? map_level_text :
+		map_difficulty_text : kind == MAP_KIND_FIREFIGHT ? level_firefight_row_text :
+		kind == MAP_KIND_SINGLEPLAYER ? map_level_text :
 		kind == MAP_KIND_MULTIPLAYER ? multiplayer_map_text :
 		kind == MAP_KIND_CUSTOM_SINGLEPLAYER ? custom_campaign_map_text : custom_multiplayer_map_text);
 	if (entry != NONE)
@@ -4165,10 +4204,12 @@ static void map_list_update(struct widget_instance *list)
 	}
 	/* (the map whose difficulties are listed, else the one chosen) */
 	shown = map_list.step == MAP_STEP_DIFFICULTIES ? map_list.level : map_list.chosen;
-	if (kind == MAP_KIND_SINGLEPLAYER)
+	if (kind == MAP_KIND_SINGLEPLAYER || kind == MAP_KIND_FIREFIGHT)
 	{
-		map_description_show(description, shown, NONE);
-		level_description(description, "replay_level", shown, FALSE, NULL, NONE);
+		short solo_level = kind == MAP_KIND_FIREFIGHT ? firefight_solo_level_index(shown) : shown;
+
+		map_description_show(description, solo_level, NONE);
+		level_description(description, "replay_level", solo_level, FALSE, NULL, NONE);
 	}
 	else
 	{
@@ -4196,9 +4237,23 @@ static boolean map_list_choose(struct widget_instance *list, boolean *widget_del
 		return campaign_fail();
 	if (map_list.step == MAP_STEP_DIFFICULTIES)
 	{
-		char const *map_name = map_list.kind == MAP_KIND_SINGLEPLAYER ? main_get_solo_level_name(map_list.level) :
+		char const *map_name = map_list.kind == MAP_KIND_FIREFIGHT ?
+			main_get_solo_level_name(firefight_solo_level_index(map_list.level)) :
+			map_list.kind == MAP_KIND_SINGLEPLAYER ?
+			main_get_solo_level_name(map_list.level) :
 			custom_map_level_name(map_list.kind, map_list.level);
 
+		/* choosing a map from FIREFIGHT (BETA) enables Firefight automatically;
+		choosing from SINGLEPLAYER leaves it off for normal co-op unless toggled in Server Setup */
+		if (map_list.kind == MAP_KIND_FIREFIGHT)
+		{
+			if (!config_boolean("game.firefight"))
+				config_write("game.firefight", "true");
+		}
+		else if (config_boolean("game.firefight"))
+		{
+			config_write("game.firefight", "false");
+		}
 		/* the co-op game set up, then Server Setup in the gametypes' place */
 		if (!ui_widget_port_cooperative_level_choose(map_name, chosen))
 			return campaign_fail();
@@ -4680,6 +4735,9 @@ static char const *const server_settings_gametype_rows[] =
 
 /* the most players a co-op game hosted starts with (maximum_players') */
 #define COOPERATIVE_DEFAULT_PLAYERS 16
+#define FIREFIGHT_MAX_PLAYERS 8
+#define FIREFIGHT_MAX_PLAYERS_INDEX 2     /* maximum_players[0..2] = { 2, 4, 8 } */
+#define FIREFIGHT_DEFAULT_PLAYERS_INDEX 1 /* 4-player classic Firefight squad */
 /* Server Setup's help for co-op's options' rows (CO-OP OPTIONS, VOICE AND
 VOTING), PASSWORD's and MAP SHARING's (its help_strings,
 tools/port_settings.py) */
@@ -4689,6 +4747,32 @@ tools/port_settings.py) */
 #define MAP_SHARE_OPTIONS_HELP 15
 /* (LISTING's PUBLIC on a machine with a publisher key: server_master.c) */
 #define SERVER_LISTING_PUBLISHER_HELP 16
+/* (FIREFIGHT and FIREFIGHT ALLIES on campaign/co-op Server Setup: firefight.c) */
+#define SERVER_FIREFIGHT_HELP 17
+#define SERVER_FIREFIGHT_ALLIES_HELP 18
+#define SERVER_FIREFIGHT_SURVIVAL_HELP 19
+#define SERVER_FIREFIGHT_FORTRESS_HELP 20
+#define SERVER_FIREFIGHT_ZONE_HELP 21
+
+static long const server_firefight_allies_values[] = { 0, 2, 4, 6 };
+static char const *const server_firefight_mode_values[] = { "", "survival", "fortress", "zone" };
+
+static short server_firefight_current_index(void)
+{
+	char const *mode;
+
+	if (!config_boolean("game.firefight"))
+		return 0;
+	mode = config_string("game.firefight_mode");
+	if (mode)
+	{
+		if (!csstrcasecmp(mode, "fortress"))
+			return 2;
+		if (!csstrcasecmp(mode, "zone"))
+			return 3;
+	}
+	return 1;
+}
 
 /* whether this machine has a publisher key (read as Server Setup opens) */
 static boolean server_settings_publisher;
@@ -4775,11 +4859,32 @@ static boolean server_settings_initialize(struct widget_instance *list)
 		ustrncpy(multiplayer.game_name, profile.player_name, NUMBEROF(multiplayer.game_name) - 1);
 	}
 	if (spinner)
-		spinner->parameters.list.selected_index = *server_settings_maximum_players_index();
+	{
+		short *slot = server_settings_maximum_players_index();
+
+		if (hosting_cooperative() && config_boolean("game.firefight") &&
+			*slot > FIREFIGHT_MAX_PLAYERS_INDEX)
+		{
+			*slot = FIREFIGHT_DEFAULT_PLAYERS_INDEX;
+		}
+		spinner->parameters.list.selected_index = *slot;
+	}
 	/* (PUBLIC or PRIVATE: this game's; the screen is made again on coming
 	back from an option's screen) */
 	if ((spinner = named(list, "listing_spinner", 0)) != NULL)
 		spinner->parameters.list.selected_index = server_settings_private() ? 1 : 0;
+	if ((spinner = named(list, "firefight_spinner", 0)) != NULL)
+		spinner->parameters.list.selected_index = server_firefight_current_index();
+	if ((spinner = named(list, "firefight_allies_spinner", 0)) != NULL)
+	{
+		long current = config_integer("game.firefight_allies");
+		short idx = 0;
+
+		while (idx + 1 < (short)NUMBEROF(server_firefight_allies_values) &&
+			server_firefight_allies_values[idx] < current)
+			idx++;
+		spinner->parameters.list.selected_index = idx;
+	}
 	p2p_set_hosting_public(multiplayer.mode == _multiplayer_mode_host_internet && !server_settings_private());
 	{
 		unsigned char public_key[SERVER_MASTER_PUBLIC_KEY_SIZE];
@@ -4865,8 +4970,28 @@ static void server_settings_update(struct widget_instance *list)
 	char text[TEXT_FIELD_LENGTH];
 
 	if (spinner)
-		*server_settings_maximum_players_index() = (short)PIN(spinner->parameters.list.selected_index, 0,
-			NUMBEROF(maximum_players) - 1);
+	{
+		short *slot = server_settings_maximum_players_index();
+		short prev = *slot;
+		short sel = (short)PIN(spinner->parameters.list.selected_index, 0,
+			(short)NUMBEROF(maximum_players) - 1);
+
+		if (hosting_cooperative() && config_boolean("game.firefight") &&
+			sel > FIREFIGHT_MAX_PLAYERS_INDEX)
+		{
+			if (prev <= FIREFIGHT_MAX_PLAYERS_INDEX)
+			{
+				sel = (prev == 0 && sel == (short)NUMBEROF(maximum_players) - 1) ?
+					FIREFIGHT_MAX_PLAYERS_INDEX : 0;
+			}
+			else
+			{
+				sel = FIREFIGHT_DEFAULT_PLAYERS_INDEX;
+			}
+			spinner->parameters.list.selected_index = sel;
+		}
+		*slot = sel;
+	}
 	wide_to_text(multiplayer.game_name, text, sizeof(text));
 	text_field_show(named(list, "server_name_value", 0), text, text_field_editing(row));
 	if (multiplayer.mode != _multiplayer_mode_host_internet)
@@ -4896,10 +5021,69 @@ static void server_settings_update(struct widget_instance *list)
 
 			visible_set(named(list, "op_coop_options", 0), cooperative);
 			visible_set(named(list, "op_voice_options", 0), cooperative);
+			visible_set(named(list, "op_firefight", 0), cooperative);
+			if (cooperative && (spinner = named(list, "firefight_spinner", 0)) != NULL)
+			{
+				short ff_idx = (short)PIN(spinner->parameters.list.selected_index, 0,
+					(short)NUMBEROF(server_firefight_mode_values) - 1);
+				boolean ff = ff_idx != 0;
+
+				if (ff != (config_boolean("game.firefight") != 0))
+				{
+					config_write("game.firefight", ff ? "true" : "false");
+					if (ff)
+					{
+						short *slot = server_settings_maximum_players_index();
+						struct widget_instance *max_spinner = named(list, "max_players_spinner", 0);
+
+						if (*slot > FIREFIGHT_MAX_PLAYERS_INDEX)
+						{
+							*slot = FIREFIGHT_DEFAULT_PLAYERS_INDEX;
+							if (max_spinner)
+								max_spinner->parameters.list.selected_index = *slot;
+						}
+					}
+				}
+				if (ff)
+				{
+					char const *wanted_mode = server_firefight_mode_values[ff_idx];
+					char const *cur_mode = config_string("game.firefight_mode");
+
+					if (!cur_mode || csstrcasecmp(cur_mode, wanted_mode) != 0)
+						config_write("game.firefight_mode", wanted_mode);
+				}
+			}
+			visible_set(named(list, "op_firefight_allies", 0), cooperative && config_boolean("game.firefight"));
+			if (cooperative && config_boolean("game.firefight") &&
+				(spinner = named(list, "firefight_allies_spinner", 0)) != NULL)
+			{
+				short idx = (short)PIN(spinner->parameters.list.selected_index, 0,
+					(short)NUMBEROF(server_firefight_allies_values) - 1);
+				long wanted = server_firefight_allies_values[idx];
+
+				if (wanted != config_integer("game.firefight_allies"))
+				{
+					char count_text[16];
+
+					snprintf(count_text, sizeof(count_text), "%ld", wanted);
+					config_write("game.firefight_allies", count_text);
+				}
+			}
 			if (help && list->focused_child == named(list, "op_coop_options", 0))
 				help->parameters.text_box.string_list_index = COOPERATIVE_OPTIONS_HELP;
 			else if (help && list->focused_child == named(list, "op_voice_options", 0))
 				help->parameters.text_box.string_list_index = COOPERATIVE_VOICE_OPTIONS_HELP;
+			else if (help && list->focused_child == named(list, "op_firefight", 0))
+			{
+				short ff_idx = server_firefight_current_index();
+
+				help->parameters.text_box.string_list_index =
+					ff_idx == 1 ? SERVER_FIREFIGHT_SURVIVAL_HELP :
+					ff_idx == 2 ? SERVER_FIREFIGHT_FORTRESS_HELP :
+					ff_idx == 3 ? SERVER_FIREFIGHT_ZONE_HELP : SERVER_FIREFIGHT_HELP;
+			}
+			else if (help && list->focused_child == named(list, "op_firefight_allies", 0))
+				help->parameters.text_box.string_list_index = SERVER_FIREFIGHT_ALLIES_HELP;
 			/* (MAP SHARING's, any game's: map_share.c) */
 			else if (help && list->focused_child == named(list, "op_map_share_options", 0))
 				help->parameters.text_box.string_list_index = MAP_SHARE_OPTIONS_HELP;
@@ -5016,10 +5200,14 @@ void ui_widget_port_cooperative_settings_apply(void)
 
 static boolean server_start(void)
 {
+	long max_players;
+
 	if (text_field_editing(NULL))
 		text_field_end(TRUE);
-	network_game_server_port_set_settings(multiplayer.game_name,
-		maximum_players[PIN(*server_settings_maximum_players_index(), 0, NUMBEROF(maximum_players) - 1)]);
+	max_players = maximum_players[PIN(*server_settings_maximum_players_index(), 0, NUMBEROF(maximum_players) - 1)];
+	if (hosting_cooperative() && config_boolean("game.firefight") && max_players > FIREFIGHT_MAX_PLAYERS)
+		max_players = FIREFIGHT_MAX_PLAYERS;
+	network_game_server_port_set_settings(multiplayer.game_name, max_players);
 	/* (its listing's password: a PUBLIC internet game's, else none) */
 	p2p_set_hosting_password(multiplayer.mode == _multiplayer_mode_host_internet && !server_settings_private() ?
 		multiplayer.game_password : NULL);

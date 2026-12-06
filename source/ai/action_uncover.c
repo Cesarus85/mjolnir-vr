@@ -29,6 +29,7 @@ symbols in this file:
 #include "scenario/scenario.h"
 #include "scenario/scenario_definitions.h"
 #include "math/real_math.h"
+#include "firefight.h" /* port: port/linux/game/firefight.c */
 
 /* ---------- macros */
 
@@ -55,6 +56,9 @@ boolean action_uncover_setup_target(
 
 	match_assert("c:\\halo\\SOURCE\\ai\\action_uncover.c", 34, state_data);
 	csmemset(state_data, 0, sizeof(*state_data));
+	/* port: keep Firefight allied Marines holding their zone/players instead of chasing stragglers */
+	if (firefight_ally_holds_position(actor_index))
+		return FALSE;
 	if (!actor->input.vehicle_passenger && !actor->meta.swarm)
 	{
 		state_data->pursuit_location.type = _pursuit_location_target;
@@ -74,6 +78,9 @@ boolean action_uncover_setup_pursuit(
 
 	match_assert("c:\\halo\\SOURCE\\ai\\action_uncover.c", 56, state_data);
 	csmemset(state_data, 0, sizeof(*state_data));
+	/* port: keep Firefight allied Marines holding their zone/players instead of chasing stragglers */
+	if (firefight_ally_holds_position(actor_index))
+		return FALSE;
 	if (!actor->input.vehicle_passenger &&
 		!actor->meta.swarm &&
 		actor->meta.encounter_index != NONE &&

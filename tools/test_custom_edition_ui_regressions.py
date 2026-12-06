@@ -688,8 +688,9 @@ int main(void) {
             const char *name = rows[i].name;
             rows[i].visible = !strcmp(name, "op_listing") ? mode > 0 :
                 !strcmp(name, "op_password") ? mode == 2 :
-                (!strcmp(name, "op_coop_options") || !strcmp(name, "op_voice_options")) ? coop :
-                i > 7 ? !coop : 1;
+                (!strcmp(name, "op_coop_options") || !strcmp(name, "op_voice_options") ||
+                    !strcmp(name, "op_firefight") || !strcmp(name, "op_firefight_allies")) ? coop :
+                i > 9 ? !coop : 1;
         }
         server_settings_first_row = 0;
         for (step = 0; step < row_count * 2; step++) {

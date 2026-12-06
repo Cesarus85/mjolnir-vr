@@ -1671,6 +1671,31 @@ def _server_settings() -> list:
                                                  ("font", "ui\\large_ui"), ("color", "#FF2896FF"), ("text_x", 13),
                                                  ("text_y", 4)], [])
         rows.append((f"{base}/op_{key}", None, SETUP_OPTIONS_PLACE + index))
+    # Firefight wave defense and allied AI squad (Marines, Sentinels or Elites;
+    # firefight.c; menu_functions.c's server_settings_update)
+    for ff_index, (ff_key, ff_strings) in enumerate([
+        ("firefight", "OFF|SURVIVAL|FORTRESS|DEFEND ZONE"),
+        ("firefight_allies", "OFF|2 ALLIES|4 ALLIES|6 ALLIES"),
+    ]):
+        extra += _widget(f"{base}/op_{ff_key}", [("width", 512), ("height", 28),
+                                                 ("flags", "pass_unhandled_to_focused_child"),
+                                                 ("bitmap", "bitmaps/option_bkds"), ("color", "#FF2896FF")],
+                         [f'<child widget="{base}/{ff_key}_label"/>',
+                          f'<child widget="{base}/{ff_key}_spinner" x="286" y="1"/>'])
+        extra += _widget(f"{base}/{ff_key}_label", [("type", "text"), ("controller", 1), ("width", 270),
+                                                    ("height", 22), ("string_list", f"{base}/labels"),
+                                                    ("string_index", 12 + len(COOP_SETUP_SCREENS) + ff_index),
+                                                    ("font", "ui\\large_ui"), ("color", "#FF2896FF"),
+                                                    ("text_x", 13), ("text_y", 4)], [])
+        extra += _widget(f"{base}/{ff_key}_spinner",
+                         [("type", "spinner"), ("top", 2), ("width", 206), ("height", 20),
+                          ("flags", "pass_unhandled_to_focused_child left_right_tabs_items"),
+                          ("strings", ff_strings), ("font", "ui\\large_ui"),
+                          ("color", "#FF2896FF"), ("align", "center"), ("text_y", 1),
+                          ("header_bitmap", "bitmaps/arrow_sm_left"), ("footer_bitmap", "bitmaps/arrow_sm_right"),
+                          ("header_bounds", "7 -13 19 -7"), ("footer_bounds", "7 208 19 214")],
+                         ['<on event="left_mouse" run="mouse spinner 1wide click"/>'])
+        rows.append((f"{base}/op_{ff_key}", None, SETUP_OPTIONS_PLACE + len(COOP_SETUP_SCREENS) + ff_index))
     # the gametype's options for this game (the gametype editor's screens,
     # editing a copy of the gametype chosen: "port setup edit")
     for index, (key, screen) in enumerate(SETUP_OPTION_SCREENS):
@@ -1702,7 +1727,7 @@ def _server_settings() -> list:
                                          "PLAYER OPTIONS:", "ITEM OPTIONS:", "VEHICLE OPTIONS:", "INDICATOR OPTIONS:",
                                          "TEAMPLAY OPTIONS:", "LISTING:",
                                          *(f"{title}:" for _, title, _, _ in COOP_SETUP_SCREENS), "PASSWORD:",
-                                         f"{MAP_SHARE_SETUP[1]}:"])
+                                         f"{MAP_SHARE_SETUP[1]}:", "FIREFIGHT:", "FIREFIGHT ALLIES:"])
     extra += _strings(f"{base}/help_strings", [
         "",
         "The name the game shows in the lists of games.\\nEnter changes it.",
@@ -1726,6 +1751,12 @@ def _server_settings() -> list:
         # (LISTING's PUBLIC, on a machine with a publisher key: menu_functions.c's
         # server_settings_update)
         "Listed for everyone through the brokers, and on\\nthe master servers with your publisher key.",
+        # (FIREFIGHT and FIREFIGHT ALLIES: campaign/co-op wave defense)
+        "Play the normal campaign mission.",
+        "Allied AI fighting alongside players in Firefight\\n(Marines, Sentinels or Elites), reinforced each wave.",
+        "Survival: roam freely against escalating waves.\\nAllies actively follow players; enemies spawn outside.",
+        "Fortress: pick any spot in 15s to lock as your marked\\nfortress. Allies hold it with you; drops land there.",
+        "Defend Zone: hold an auto-marked map zone with your\\nallies. Relocates to a new zone every 3 waves.",
     ])
     lines = _screen(base, spec, rows, ["server settings update"],
                     ['<on event="created" run="server settings init"/>'], extra, screen_children=[
@@ -2405,7 +2436,9 @@ def _map_kind() -> list:
                       ("header_bounds", "7 -6 19 0"), ("footer_bounds", "7 238 19 244")],
                      ['<on event="left_mouse" run="mouse spinner 1wide click"/>'])
     lines += _strings("main_menu/new_select/var_map_kinds",
-                      ["SINGLEPLAYER", "MULTIPLAYER", "CUSTOM SINGLEPLAYER", "CUSTOM MULTIPLAYER", "MCC SINGLEPLAYER", "MCC MULTIPLAYER"])
+                      ["SINGLEPLAYER", "MULTIPLAYER", "FIREFIGHT (BETA)",
+                       "CUSTOM SINGLEPLAYER", "CUSTOM MULTIPLAYER",
+                       "MCC SINGLEPLAYER", "MCC MULTIPLAYER"])
     for name, top, height in (("name", 204, 54), ("help", 270, 124)):
         lines += _widget(f"main_menu/new_select/mcc_folder_{name}",
                          [("type", "text"), ("controller", 1), ("left", 417), ("top", top),

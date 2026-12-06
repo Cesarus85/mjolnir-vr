@@ -54,6 +54,7 @@ symbols in this file:
 #include "ai_communication.h"
 #include "props.h"
 #include "game/game_allegiance.h"
+#include "firefight.h" /* port: port/linux/game/firefight.c */
 
 /* ---------- constants */
 
@@ -794,8 +795,32 @@ action_guard_control(
 	if (actor->meta.timeslice && !actor->meta.swarm)
 	{
 		boolean path_succeeded = FALSE;
+		real_point3d rally_point;
+		long rally_surface;
+		real rally_radius;
 
-		switch (state_data->guard_location_type)
+		/* port: Firefight allied Marines actively follow players or hold the fortress
+		with a resolved walkable navmesh surface without altering guard_location_type */
+		if (firefight_ally_guard_point(actor_index, &rally_point, &rally_surface, &rally_radius))
+		{
+			real distance_squared = distance_squared3d(
+				&actor->input.position.body_position,
+				&rally_point);
+
+			actor->orders.move.stationary_crouch = FALSE;
+			actor->orders.move.moving_crouch = FALSE;
+			if (distance_squared < rally_radius * rally_radius)
+			{
+				actor_move_halt(actor_index);
+			}
+			else
+			{
+				actor->orders.move.override_movement_type = _actor_movement_type_combat;
+				actor_move_to_point(actor_index, &rally_point, rally_surface, NONE);
+			}
+			path_succeeded = distance_squared < 9.f;
+		}
+		else switch (state_data->guard_location_type)
 		{
 		case 0:
 		case 1:

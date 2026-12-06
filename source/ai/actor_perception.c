@@ -261,6 +261,7 @@ symbols in this file:
 #include "encounters.h"
 #include "game/game.h"
 #include "game/game_allegiance.h"
+#include "firefight.h" /* port: port/linux/game/firefight.c */
 #include "items/projectile_definitions.h"
 #include "items/projectiles.h"
 #include "items/weapon_definitions.h"
@@ -3364,6 +3365,7 @@ void actor_emotion_update(
 
 	actor->emotions.forced_to_charge =
 		actor->emotions.berserk ||
+		firefight_actor_charges(actor_index) || /* port: Firefight enemy waves advance onto the players */
 		TEST_FLAG(
 			definition->flags,
 			_actor_definition_always_charge_bit);

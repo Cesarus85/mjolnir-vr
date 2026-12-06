@@ -24,6 +24,8 @@
 		<child widget="main_menu/multiplayer_type_select/server_settings/op_map_share_options" x="54" y="223"/>
 		<child widget="main_menu/multiplayer_type_select/server_settings/op_coop_options" x="54" y="253"/>
 		<child widget="main_menu/multiplayer_type_select/server_settings/op_voice_options" x="54" y="283"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/op_firefight" x="54" y="313"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/op_firefight_allies" x="54" y="343"/>
 		<child widget="main_menu/multiplayer_type_select/server_settings/op_game_type" x="54" y="253"/>
 		<child widget="main_menu/multiplayer_type_select/server_settings/op_player_options" x="54" y="283"/>
 		<child widget="main_menu/multiplayer_type_select/server_settings/op_item_options" x="54" y="313"/>
@@ -117,6 +119,24 @@
 	</widget>
 	<widget name="main_menu/multiplayer_type_select/server_settings/voice_options_label" type="text" controller="1" width="300" height="22" string_list="main_menu/multiplayer_type_select/server_settings/labels" string_index="11" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="4">
 	</widget>
+	<widget name="main_menu/multiplayer_type_select/server_settings/op_firefight" width="512" height="28" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/option_bkds" color="#FF2896FF">
+		<child widget="main_menu/multiplayer_type_select/server_settings/firefight_label"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/firefight_spinner" x="286" y="1"/>
+	</widget>
+	<widget name="main_menu/multiplayer_type_select/server_settings/firefight_label" type="text" controller="1" width="270" height="22" string_list="main_menu/multiplayer_type_select/server_settings/labels" string_index="14" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="4">
+	</widget>
+	<widget name="main_menu/multiplayer_type_select/server_settings/firefight_spinner" type="spinner" top="2" width="206" height="20" flags="pass_unhandled_to_focused_child left_right_tabs_items" strings="OFF|SURVIVAL|FORTRESS|DEFEND ZONE" font="ui\large_ui" color="#FF2896FF" align="center" text_y="1" header_bitmap="bitmaps/arrow_sm_left" footer_bitmap="bitmaps/arrow_sm_right" header_bounds="7 -13 19 -7" footer_bounds="7 208 19 214">
+		<on event="left_mouse" run="mouse spinner 1wide click"/>
+	</widget>
+	<widget name="main_menu/multiplayer_type_select/server_settings/op_firefight_allies" width="512" height="28" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/option_bkds" color="#FF2896FF">
+		<child widget="main_menu/multiplayer_type_select/server_settings/firefight_allies_label"/>
+		<child widget="main_menu/multiplayer_type_select/server_settings/firefight_allies_spinner" x="286" y="1"/>
+	</widget>
+	<widget name="main_menu/multiplayer_type_select/server_settings/firefight_allies_label" type="text" controller="1" width="270" height="22" string_list="main_menu/multiplayer_type_select/server_settings/labels" string_index="15" font="ui\large_ui" color="#FF2896FF" text_x="13" text_y="4">
+	</widget>
+	<widget name="main_menu/multiplayer_type_select/server_settings/firefight_allies_spinner" type="spinner" top="2" width="206" height="20" flags="pass_unhandled_to_focused_child left_right_tabs_items" strings="OFF|2 ALLIES|4 ALLIES|6 ALLIES" font="ui\large_ui" color="#FF2896FF" align="center" text_y="1" header_bitmap="bitmaps/arrow_sm_left" footer_bitmap="bitmaps/arrow_sm_right" header_bounds="7 -13 19 -7" footer_bounds="7 208 19 214">
+		<on event="left_mouse" run="mouse spinner 1wide click"/>
+	</widget>
 	<widget name="main_menu/multiplayer_type_select/server_settings/op_game_type" width="512" height="28" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/option_bkds" color="#FF2896FF">
 		<on event="a" run="port setup edit" open="main_menu/settings_select/multiplayer_setup/playlist_edit/game_type_select/gametype_select_screen"/>
 		<on event="start" run="port setup edit" open="main_menu/settings_select/multiplayer_setup/playlist_edit/game_type_select/gametype_select_screen"/>
@@ -206,6 +226,8 @@
 		<string text="VOICE AND VOTING:"/>
 		<string text="PASSWORD:"/>
 		<string text="MAP SHARING:"/>
+		<string text="FIREFIGHT:"/>
+		<string text="FIREFIGHT ALLIES:"/>
 	</strings>
 	<strings name="main_menu/multiplayer_type_select/server_settings/help_strings">
 		<string text=""/>
@@ -225,6 +247,11 @@
 		<string text="Players from the Server Browser must type it to\njoin (an invite link needs none). Enter sets it."/>
 		<string text="Sharing Custom Edition maps and MCC packages\nwith joining players, and how fast."/>
 		<string text="Listed for everyone through the brokers, and on\nthe master servers with your publisher key."/>
+		<string text="Play the normal campaign mission."/>
+		<string text="Allied AI fighting alongside players in Firefight\n(Marines, Sentinels or Elites), reinforced each wave."/>
+		<string text="Survival: roam freely against escalating waves.\nAllies actively follow players; enemies spawn outside."/>
+		<string text="Fortress: pick any spot in 15s to lock as your marked\nfortress. Allies hold it with you; drops land there."/>
+		<string text="Defend Zone: hold an auto-marked map zone with your\nallies. Relocates to a new zone every 3 waves."/>
 	</strings>
 	<widget name="main_menu/multiplayer_type_select/server_settings/coop_options/coop_options_screen" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">
 		<child widget="main_menu/multiplayer_type_select/server_settings/coop_options/header_coop_options"/>
