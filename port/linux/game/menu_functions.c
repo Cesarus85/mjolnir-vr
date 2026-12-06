@@ -1432,14 +1432,29 @@ static boolean mcc_solo_back(struct widget_instance *list, boolean *widget_delet
 	return TRUE;
 }
 
+/* curated Firefight (Beta) campaign arenas (solo level indices):
+1=Halo (a30), 2=Truth & Reconciliation (a50), 3=Silent Cartographer (b30),
+4=Assault on the Control Room (b40), 5=343 Guilty Spark (c10),
+6=The Library (c20), 7=Two Betrayals (c40).
+Excludes script-gated narrow ship interiors (a10, d20, d40). */
+static short const firefight_solo_levels[] = { 1, 2, 3, 4, 5, 6, 7 };
+
+static short firefight_solo_level_index(short entry)
+{
+	if (entry < 0 || entry >= (short)NUMBEROF(firefight_solo_levels))
+		return firefight_solo_levels[0];
+	return firefight_solo_levels[entry];
+}
+
 /* a map list's entries of a kind (the Map screen's difficulties aside) */
 static short map_kind_count(short kind, short multiplayer_map_count)
 {
 	switch (kind)
 	{
 	case MAP_KIND_SINGLEPLAYER:
-	case MAP_KIND_FIREFIGHT:
 		return NUMBER_OF_SINGLE_PLAYER_LEVELS;
+	case MAP_KIND_FIREFIGHT:
+		return (short)NUMBEROF(firefight_solo_levels);
 	case MAP_KIND_MULTIPLAYER:
 		return xbox_multiplayer_map_count(multiplayer_map_count);
 	case MAP_KIND_CUSTOM_SINGLEPLAYER:
@@ -1519,7 +1534,7 @@ static void level_row_text(short level, wchar_t *text)
 
 static void level_firefight_row_text(short level, wchar_t *text)
 {
-	string_get("pc\\main_menu\\map_list", level, text);
+	string_get("pc\\main_menu\\map_list", firefight_solo_level_index(level), text);
 }
 
 /* "solo map list update" */
@@ -1565,8 +1580,8 @@ static void level_list_update(struct widget_instance *list)
 		return;
 	}
 	map_description_show(description, 0, NONE);
-	campaign.shown_level = level_list.chosen;
-	level = campaign.shown_level;
+	level = kind == MAP_KIND_FIREFIGHT ? firefight_solo_level_index(level_list.chosen) : level_list.chosen;
+	campaign.shown_level = level;
 	if (kind == MAP_KIND_SINGLEPLAYER && !campaign.levels[level].available)
 		level = LEVEL_UNAVAILABLE;
 	level_description(description, "replay_level", level,
@@ -1597,11 +1612,11 @@ static boolean level_choose(struct widget_instance *list, short controller)
 		return campaign_fail();
 	if (level_list.kind == MAP_KIND_FIREFIGHT)
 	{
-		if (level_list.chosen < 0 || level_list.chosen >= NUMBER_OF_SINGLE_PLAYER_LEVELS)
+		if (level_list.chosen < 0 || level_list.chosen >= (short)NUMBEROF(firefight_solo_levels))
 			return campaign_fail();
 		if (!config_boolean("game.firefight"))
 			config_write("game.firefight", "true");
-		main_set_map_name(main_get_solo_level_name(level_list.chosen));
+		main_set_map_name(main_get_solo_level_name(firefight_solo_level_index(level_list.chosen)));
 		main_defer_map_map_change();
 		return TRUE;
 	}
@@ -4172,7 +4187,8 @@ static void map_list_update(struct widget_instance *list)
 	}
 	else
 	entry = map_kind_rows_update(list, &map_list.first, count, map_list.step == MAP_STEP_DIFFICULTIES ?
-		map_difficulty_text : (kind == MAP_KIND_SINGLEPLAYER || kind == MAP_KIND_FIREFIGHT) ? map_level_text :
+		map_difficulty_text : kind == MAP_KIND_FIREFIGHT ? level_firefight_row_text :
+		kind == MAP_KIND_SINGLEPLAYER ? map_level_text :
 		kind == MAP_KIND_MULTIPLAYER ? multiplayer_map_text :
 		kind == MAP_KIND_CUSTOM_SINGLEPLAYER ? custom_campaign_map_text : custom_multiplayer_map_text);
 	if (entry != NONE)
@@ -4190,8 +4206,10 @@ static void map_list_update(struct widget_instance *list)
 	shown = map_list.step == MAP_STEP_DIFFICULTIES ? map_list.level : map_list.chosen;
 	if (kind == MAP_KIND_SINGLEPLAYER || kind == MAP_KIND_FIREFIGHT)
 	{
-		map_description_show(description, shown, NONE);
-		level_description(description, "replay_level", shown, FALSE, NULL, NONE);
+		short solo_level = kind == MAP_KIND_FIREFIGHT ? firefight_solo_level_index(shown) : shown;
+
+		map_description_show(description, solo_level, NONE);
+		level_description(description, "replay_level", solo_level, FALSE, NULL, NONE);
 	}
 	else
 	{
@@ -4219,7 +4237,9 @@ static boolean map_list_choose(struct widget_instance *list, boolean *widget_del
 		return campaign_fail();
 	if (map_list.step == MAP_STEP_DIFFICULTIES)
 	{
-		char const *map_name = (map_list.kind == MAP_KIND_SINGLEPLAYER || map_list.kind == MAP_KIND_FIREFIGHT) ?
+		char const *map_name = map_list.kind == MAP_KIND_FIREFIGHT ?
+			main_get_solo_level_name(firefight_solo_level_index(map_list.level)) :
+			map_list.kind == MAP_KIND_SINGLEPLAYER ?
 			main_get_solo_level_name(map_list.level) :
 			custom_map_level_name(map_list.kind, map_list.level);
 
