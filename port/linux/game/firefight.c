@@ -123,6 +123,8 @@ enum
 	FIREFIGHT_MAX_WEAPONS = 32,
 	FIREFIGHT_MAX_SUPPLY_PACKS = 8,
 	FIREFIGHT_MAX_SCORE_RECORDS = 64,
+	FIREFIGHT_LEADERBOARD_TOP = 5,
+	FIREFIGHT_LEADERBOARD_MAX_ALL = 128,
 	FIREFIGHT_MAX_LIVES = 12,
 	FIREFIGHT_MAX_COOP_PLAYERS = 8,
 
@@ -156,7 +158,7 @@ enum
 	FIREFIGHT_ZONE_RELOCATE_TICKS = 16 * TICKS_PER_SECOND,
 	FIREFIGHT_RESTART_PREP_TICKS = 8 * TICKS_PER_SECOND,
 	FIREFIGHT_INTERMISSION_TICKS = 10 * TICKS_PER_SECOND,
-	FIREFIGHT_GAME_OVER_TICKS = 9 * TICKS_PER_SECOND,
+	FIREFIGHT_GAME_OVER_TICKS = 12 * TICKS_PER_SECOND,
 	FIREFIGHT_SPAWN_INTERVAL_TICKS = 15,
 	FIREFIGHT_SWARM_SPAWN_INTERVAL_TICKS = 11,
 	FIREFIGHT_CLEAN_ZONE_MAX_BREACH_TICKS = 3 * TICKS_PER_SECOND,
@@ -193,6 +195,7 @@ enum
 };
 
 #define FIREFIGHT_SCORES_PATH "t:\\firefight_scores.txt"
+#define FIREFIGHT_LEADERBOARD_PATH "t:\\firefight_leaderboard.txt"
 
 /* Halo world scale: 1 wu ~= 3.05 m (Spartan sprint ~= 2.25 wu/s) */
 #define FIREFIGHT_ZONE_RADIUS 4.2f
@@ -295,6 +298,18 @@ struct firefight_variant_pool
 	short count;
 };
 
+struct firefight_leaderboard_entry
+{
+	char map_key[64];
+	char mode_tag[12];
+	char player_name[24];
+	short wave;
+	long score;
+	long kills;
+	short players;
+	short allies;
+};
+
 /* keep the 82 KB A* workspace in static BSS rather than on a worker stack */
 static struct path_state firefight_path_workspace;
 
@@ -351,12 +366,16 @@ static struct
 	boolean no_allies_notified;
 	boolean game_over_exited;
 
-	/* per-map persistent records (t:\firefight_scores.txt) */
+	/* per-map persistent records & Top-5 leaderboard */
 	char map_key[64];
 	short map_best_wave;
 	long map_best_score;
 	boolean new_wave_record;
 	boolean new_score_record;
+	struct firefight_leaderboard_entry map_top[FIREFIGHT_LEADERBOARD_TOP];
+	short map_top_count;
+	short last_run_rank;
+	short peak_players;
 
 	/* player death & join-in-progress tracking */
 	boolean player_was_alive[HALO_PORT_MAXIMUM_NETWORK_PLAYERS];
@@ -513,6 +532,235 @@ static void firefight_extract_map_key(
 		snprintf(out, out_size, "unknown");
 }
 
+static char const *firefight_mode_short_tag(
+	void)
+{
+	if (firefight.mode == _firefight_mode_fortress)
+		return "FORT";
+	if (firefight.mode == _firefight_mode_zone)
+		return "ZONE";
+	return "SURV";
+}
+
+static void firefight_get_host_player_name(
+	char *out,
+	size_t out_size)
+{
+	struct data_iterator iterator;
+	struct player_datum *player;
+	size_t len = 0;
+
+	if (!out || out_size == 0)
+		return;
+	out[0] = '\0';
+	if (player_data)
+	{
+		data_iterator_new(&iterator, player_data);
+		while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+		{
+			short i;
+
+			if (player->quit_out_of_game)
+				continue;
+			for (i = 0; i < (short)NUMBEROF(player->name) && player->name[i] && len + 1 < out_size; i++)
+			{
+				wchar_t wc = player->name[i];
+				char c = (wc >= 0x20 && wc <= 0x7E) ? (char)wc : '_';
+
+				if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+					c = '_';
+				out[len++] = c;
+			}
+			out[len] = '\0';
+			if (len > 0)
+				break;
+		}
+	}
+	if (!out[0])
+		snprintf(out, out_size, "Spartan");
+}
+
+static boolean firefight_leaderboard_better(
+	struct firefight_leaderboard_entry const *a,
+	struct firefight_leaderboard_entry const *b)
+{
+	if (a->score != b->score)
+		return a->score > b->score;
+	if (a->wave != b->wave)
+		return a->wave > b->wave;
+	return a->kills > b->kills;
+}
+
+static void firefight_load_leaderboard(
+	void)
+{
+	FILE *file;
+	char line[224];
+
+	firefight.map_top_count = 0;
+	firefight.last_run_rank = 0;
+	if (!firefight.map_key[0])
+		firefight_extract_map_key(firefight.map_key, sizeof(firefight.map_key));
+
+	file = fopen(FIREFIGHT_LEADERBOARD_PATH, "r");
+	if (!file)
+		return;
+	while (fgets(line, (int)sizeof(line), file))
+	{
+		struct firefight_leaderboard_entry entry;
+		int wave = 0, players = 1, allies = 0;
+
+		csmemset(&entry, 0, sizeof(entry));
+		if (sscanf(line, "%63s %11s %d %ld %ld %d %d %23s",
+			entry.map_key, entry.mode_tag, &wave, &entry.score, &entry.kills,
+			&players, &allies, entry.player_name) == 8 &&
+			strcmp(entry.map_key, firefight.map_key) == 0)
+		{
+			short pos = firefight.map_top_count;
+
+			entry.wave = (short)MAX(wave, 1);
+			entry.players = (short)PIN(players, 1, FIREFIGHT_MAX_COOP_PLAYERS);
+			entry.allies = (short)PIN(allies, 0, FIREFIGHT_MAX_ALLIES);
+			if (pos < FIREFIGHT_LEADERBOARD_TOP)
+				firefight.map_top_count++;
+			else if (!firefight_leaderboard_better(&entry, &firefight.map_top[FIREFIGHT_LEADERBOARD_TOP - 1]))
+				continue;
+			else
+				pos = FIREFIGHT_LEADERBOARD_TOP - 1;
+
+			while (pos > 0 && firefight_leaderboard_better(&entry, &firefight.map_top[pos - 1]))
+			{
+				firefight.map_top[pos] = firefight.map_top[pos - 1];
+				pos--;
+			}
+			firefight.map_top[pos] = entry;
+		}
+	}
+	fclose(file);
+}
+
+static short firefight_total_players(void);
+
+static void firefight_record_leaderboard_run(
+	void)
+{
+	struct firefight_leaderboard_entry others[FIREFIGHT_LEADERBOARD_MAX_ALL];
+	struct firefight_leaderboard_entry current[FIREFIGHT_LEADERBOARD_TOP + 1];
+	struct firefight_leaderboard_entry run;
+	short other_count = 0;
+	short cur_count = 0;
+	short insert_pos;
+	short index;
+	FILE *file;
+
+	if (!firefight.map_key[0])
+		firefight_extract_map_key(firefight.map_key, sizeof(firefight.map_key));
+
+	firefight.last_run_rank = 0;
+	if (firefight.score <= 0 && firefight.kills <= 0 && firefight.wave <= 1)
+	{
+		firefight_load_leaderboard();
+		return;
+	}
+
+	csmemset(&run, 0, sizeof(run));
+	snprintf(run.map_key, sizeof(run.map_key), "%s", firefight.map_key);
+	snprintf(run.mode_tag, sizeof(run.mode_tag), "%s", firefight_mode_short_tag());
+	firefight_get_host_player_name(run.player_name, sizeof(run.player_name));
+	run.wave = (short)MAX(firefight.wave, 1);
+	run.score = MAX(firefight.score, 0L);
+	run.kills = MAX(firefight.kills, 0L);
+	run.players = (short)PIN(MAX(firefight.peak_players, firefight_total_players()),
+		1, FIREFIGHT_MAX_COOP_PLAYERS);
+	run.allies = (short)PIN(config_integer("game.firefight_allies"), 0, FIREFIGHT_MAX_ALLIES);
+
+	file = fopen(FIREFIGHT_LEADERBOARD_PATH, "r");
+	if (file)
+	{
+		char line[224];
+
+		while (fgets(line, (int)sizeof(line), file))
+		{
+			struct firefight_leaderboard_entry entry;
+			int wave = 0, players = 1, allies = 0;
+
+			csmemset(&entry, 0, sizeof(entry));
+			if (sscanf(line, "%63s %11s %d %ld %ld %d %d %23s",
+				entry.map_key, entry.mode_tag, &wave, &entry.score, &entry.kills,
+				&players, &allies, entry.player_name) != 8)
+			{
+				continue;
+			}
+			entry.wave = (short)MAX(wave, 1);
+			entry.players = (short)PIN(players, 1, FIREFIGHT_MAX_COOP_PLAYERS);
+			entry.allies = (short)PIN(allies, 0, FIREFIGHT_MAX_ALLIES);
+			if (strcmp(entry.map_key, firefight.map_key) == 0)
+			{
+				short pos = cur_count;
+
+				if (pos < FIREFIGHT_LEADERBOARD_TOP)
+					cur_count++;
+				else if (!firefight_leaderboard_better(&entry, &current[FIREFIGHT_LEADERBOARD_TOP - 1]))
+					continue;
+				else
+					pos = FIREFIGHT_LEADERBOARD_TOP - 1;
+				while (pos > 0 && firefight_leaderboard_better(&entry, &current[pos - 1]))
+				{
+					current[pos] = current[pos - 1];
+					pos--;
+				}
+				current[pos] = entry;
+			}
+			else if (other_count < FIREFIGHT_LEADERBOARD_MAX_ALL - FIREFIGHT_LEADERBOARD_TOP)
+			{
+				others[other_count++] = entry;
+			}
+		}
+		fclose(file);
+	}
+
+	insert_pos = cur_count;
+	while (insert_pos > 0 && firefight_leaderboard_better(&run, &current[insert_pos - 1]))
+	{
+		current[insert_pos] = current[insert_pos - 1];
+		insert_pos--;
+	}
+	current[insert_pos] = run;
+	if (cur_count < FIREFIGHT_LEADERBOARD_TOP)
+		cur_count++;
+	if (insert_pos < FIREFIGHT_LEADERBOARD_TOP)
+		firefight.last_run_rank = (short)(insert_pos + 1);
+
+	firefight.map_top_count = cur_count;
+	for (index = 0; index < cur_count; index++)
+		firefight.map_top[index] = current[index];
+
+	file = fopen(FIREFIGHT_LEADERBOARD_PATH, "w");
+	if (file)
+	{
+		for (index = 0; index < other_count; index++)
+		{
+			fprintf(file, "%s %s %d %ld %ld %d %d %s\n",
+				others[index].map_key, others[index].mode_tag,
+				(int)others[index].wave, others[index].score, others[index].kills,
+				(int)others[index].players, (int)others[index].allies,
+				others[index].player_name);
+		}
+		for (index = 0; index < cur_count; index++)
+		{
+			fprintf(file, "%s %s %d %ld %ld %d %d %s\n",
+				current[index].map_key, current[index].mode_tag,
+				(int)current[index].wave, current[index].score, current[index].kills,
+				(int)current[index].players, (int)current[index].allies,
+				current[index].player_name);
+		}
+		fclose(file);
+		platform_log("Firefight: recorded leaderboard run for %s (rank=#%d, wave=%d, score=%ld, kills=%ld)",
+			firefight.map_key, (int)firefight.last_run_rank,
+			(int)run.wave, run.score, run.kills);
+	}
+}
+
 static void firefight_load_map_records(
 	void)
 {
@@ -524,6 +772,7 @@ static void firefight_load_map_records(
 	firefight.new_wave_record = FALSE;
 	firefight.new_score_record = FALSE;
 	firefight_extract_map_key(firefight.map_key, sizeof(firefight.map_key));
+	firefight_load_leaderboard();
 
 	file = fopen(FIREFIGHT_SCORES_PATH, "r");
 	if (!file)
@@ -4686,6 +4935,7 @@ static void firefight_enter_game_over(
 	firefight.supply_health_pack_count = 0;
 	firefight.remaining_to_spawn = 0;
 	firefight_update_and_save_records(FALSE);
+	firefight_record_leaderboard_run();
 
 	/* revive wiped players so they stand upright in VR while viewing the summary card */
 	if (firefight_living_players(living, NULL, 1) <= 0)
@@ -4695,13 +4945,27 @@ static void firefight_enter_game_over(
 	firefight.game_over_exited = FALSE;
 	firefight_play_cue(_firefight_cue_breach);
 
-	snprintf(message, sizeof(message),
-		"%sFIREFIGHT OVER! Wave %d | Kills: %ld | Score: %ld%s",
-		prefix ? prefix : "",
-		(int)firefight.wave,
-		firefight.kills,
-		firefight.score,
-		(firefight.new_wave_record || firefight.new_score_record) ? " [NEW RECORD!]" : "");
+	if (firefight.last_run_rank > 0)
+	{
+		snprintf(message, sizeof(message),
+			"%sFIREFIGHT OVER! Rank #%d on %s | Wave %d | Kills: %ld | Score: %ld",
+			prefix ? prefix : "",
+			(int)firefight.last_run_rank,
+			firefight.map_key[0] ? firefight.map_key : "map",
+			(int)firefight.wave,
+			firefight.kills,
+			firefight.score);
+	}
+	else
+	{
+		snprintf(message, sizeof(message),
+			"%sFIREFIGHT OVER! Wave %d | Kills: %ld | Score: %ld%s",
+			prefix ? prefix : "",
+			(int)firefight.wave,
+			firefight.kills,
+			firefight.score,
+			(firefight.new_wave_record || firefight.new_score_record) ? " [NEW RECORD!]" : "");
+	}
 	firefight_announce(message);
 }
 
@@ -5473,15 +5737,18 @@ void firefight_draw_hud(
 
 	if (firefight.phase == _firefight_phase_game_over)
 	{
-		short rows = firefight.total_zone_bonus > 0 ? 8 : 7;
-		short width = (short)(22 * line_height);
+		short board_rows = firefight.map_top_count > 0 ? (short)(firefight.map_top_count + 1) : 0;
+		short rows = (short)(5 + (firefight.total_zone_bonus > 0 ? 1 : 0) +
+			(firefight.last_run_rank > 0 ? 1 : 0) + board_rows);
+		short width = (short)(28 * line_height);
 		real unscaled_h = (real)(rows * line_height + (line_height * 2) / 3);
-		real scale = 0.62f;
+		real scale = 0.56f;
 		short box_w;
 		short box_h;
 		short left;
 		short top;
 		short row = 0;
+		short rank_idx;
 		long ticks_left = firefight.phase_end_tick - now;
 		long secs_left = ticks_left > 0 ? (ticks_left + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND : 0;
 		boolean to_lobby = global_network_game_server_get() != NULL;
@@ -5489,10 +5756,10 @@ void firefight_draw_hud(
 		rectangle2d accent;
 		char line[128];
 
-		if ((real)width * scale > (real)window_width * 0.72f)
-			scale = ((real)window_width * 0.72f) / (real)width;
-		if (unscaled_h * scale > (real)window_height * 0.68f)
-			scale = ((real)window_height * 0.68f) / unscaled_h;
+		if ((real)width * scale > (real)window_width * 0.78f)
+			scale = ((real)window_width * 0.78f) / (real)width;
+		if (unscaled_h * scale > (real)window_height * 0.80f)
+			scale = ((real)window_height * 0.80f) / unscaled_h;
 		box_w = (short)((real)width * scale);
 		box_h = (short)(unscaled_h * scale);
 		left = (short)(window.x0 + (window_width - box_w) / 2);
@@ -5502,7 +5769,7 @@ void firefight_draw_hud(
 		box.y0 = top;
 		box.x1 = (short)(left + box_w);
 		box.y1 = (short)(top + box_h);
-		draw_quad(&box, 0xD8081422);
+		draw_quad(&box, 0xDC081422);
 
 		accent = box;
 		accent.y1 = (short)(box.y0 + 3);
@@ -5520,29 +5787,73 @@ void firefight_draw_hud(
 		firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
 			line, 0.50f, 0.88f, 1.0f);
 
-		snprintf(line, sizeof(line), "Wave Reached: %d%s",
-			(int)firefight.wave, firefight.new_wave_record ? "  [NEW RECORD!]" : "");
+		snprintf(line, sizeof(line), "Wave %d  |  Kills: %ld  |  Score: %ld%s",
+			(int)firefight.wave, firefight.kills, firefight.score,
+			(firefight.new_wave_record || firefight.new_score_record) ? "  [NEW BEST!]" : "");
 		firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
-			line, firefight.new_wave_record ? 1.0f : 0.95f,
-			firefight.new_wave_record ? 0.88f : 0.95f,
-			firefight.new_wave_record ? 0.30f : 0.95f);
-
-		snprintf(line, sizeof(line), "Enemies Eliminated: %ld", firefight.kills);
-		firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
-			line, 0.90f, 0.94f, 0.98f);
-
-		snprintf(line, sizeof(line), "Final Score: %ld%s",
-			firefight.score, firefight.new_score_record ? "  [NEW RECORD!]" : "");
-		firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
-			line, firefight.new_score_record ? 1.0f : 0.95f,
-			firefight.new_score_record ? 0.88f : 0.95f,
-			firefight.new_score_record ? 0.30f : 0.95f);
+			line, (firefight.new_wave_record || firefight.new_score_record) ? 1.0f : 0.95f,
+			(firefight.new_wave_record || firefight.new_score_record) ? 0.88f : 0.95f,
+			(firefight.new_wave_record || firefight.new_score_record) ? 0.30f : 0.95f);
 
 		if (firefight.total_zone_bonus > 0)
 		{
 			snprintf(line, sizeof(line), "Zone Hold Bonus: +%ld", firefight.total_zone_bonus);
 			firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
 				line, 0.45f, 1.0f, 0.65f);
+		}
+
+		if (firefight.last_run_rank > 0)
+		{
+			snprintf(line, sizeof(line), "NEW TOP 5 PLACEMENT: RANK #%d",
+				(int)firefight.last_run_rank);
+			firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
+				line, 1.0f, 0.90f, 0.30f);
+		}
+
+		if (firefight.map_top_count > 0)
+		{
+			snprintf(line, sizeof(line), "--- TOP %d LEADERBOARD (%s) ---",
+				(int)firefight.map_top_count,
+				firefight.map_key[0] ? firefight.map_key : "map");
+			firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
+				line, 0.48f, 0.86f, 1.0f);
+
+			for (rank_idx = 0; rank_idx < firefight.map_top_count; rank_idx++)
+			{
+				struct firefight_leaderboard_entry const *e = &firefight.map_top[rank_idx];
+				boolean is_this_run = (firefight.last_run_rank == rank_idx + 1);
+				char display_name[16];
+				short c_idx;
+
+				for (c_idx = 0; c_idx < 14 && e->player_name[c_idx]; c_idx++)
+					display_name[c_idx] = e->player_name[c_idx] == '_' ? ' ' : e->player_name[c_idx];
+				display_name[c_idx] = '\0';
+
+				snprintf(line, sizeof(line), "%s#%d  %s  |  W%d  |  %ld pts  |  %ldK  [%s %dP]",
+					is_this_run ? "> " : "",
+					(int)(rank_idx + 1),
+					display_name,
+					(int)e->wave,
+					e->score,
+					e->kills,
+					e->mode_tag,
+					(int)e->players);
+				if (is_this_run)
+				{
+					firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
+						line, 1.0f, 0.92f, 0.32f);
+				}
+				else if (rank_idx == 0)
+				{
+					firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
+						line, 0.78f, 0.96f, 1.0f);
+				}
+				else
+				{
+					firefight_draw_hud_row(font_index, left, top, width, line_height, row++, 2,
+						line, 0.80f, 0.86f, 0.92f);
+				}
+			}
 		}
 
 		snprintf(line, sizeof(line), "Map Best: Wave %d  |  Score %ld",
@@ -5739,7 +6050,8 @@ void firefight_initialize_for_new_map(
 	firefight.mode = firefight_configured_mode();
 	firefight.phase = _firefight_phase_prep;
 	firefight.wave = 1;
-	firefight.lives = (short)PIN(5 + (firefight_total_players() - 1) * 2, 5, FIREFIGHT_MAX_LIVES);
+	firefight.peak_players = firefight_total_players();
+	firefight.lives = (short)PIN(5 + (firefight.peak_players - 1) * 2, 5, FIREFIGHT_MAX_LIVES);
 	prep_ticks = firefight.mode == _firefight_mode_zone ? FIREFIGHT_ZONE_PREP_TICKS :
 		firefight.mode == _firefight_mode_fortress ? FIREFIGHT_FORTRESS_PREP_TICKS :
 		FIREFIGHT_PREP_TICKS;
@@ -5879,6 +6191,12 @@ void firefight_update(
 	}
 
 	firefight_track_player_deaths();
+	{
+		short cur_players = firefight_total_players();
+
+		if (cur_players > firefight.peak_players)
+			firefight.peak_players = cur_players;
+	}
 	firefight_check_supply_health_packs();
 	firefight_prune_allies();
 	firefight_prune_enemies();
