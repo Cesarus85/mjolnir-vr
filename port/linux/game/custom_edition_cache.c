@@ -29,6 +29,8 @@ where its offset falls in their combined offset space.
 #include "scenario/scenario_definitions.h"
 #include "cache_file_formats.h"
 #include "custom_edition_cache.h"
+#include "map_loading.h"
+#include "modern_shadows.h"
 #include "tag_schema.h"
 #include "map_share.h"
 
@@ -125,6 +127,18 @@ static int custom_edition_file_read(
 	FILE *stream = context;
 
 	return fseek(stream, (long)offset, SEEK_SET) == 0 && fread(buffer, 1, size, stream) == size;
+}
+
+/* Only the initial checksum reads run on the thread drawing the screen.
+The file's usual reader is also used by asynchronous resource requests. */
+static int custom_edition_loading_read(
+	void *context,
+	uint32_t offset,
+	uint32_t size,
+	void *buffer)
+{
+	map_loading_pulse();
+	return custom_edition_file_read(context, offset, size, buffer);
 }
 
 static boolean custom_edition_file_open(
@@ -660,6 +674,16 @@ static boolean custom_edition_cache_tags_validate(
 	return TRUE;
 }
 
+static void custom_edition_sound_progress(long done, long total)
+{
+	map_loading_conversion(.15f + .4f * ((float)done / total));
+}
+
+static void custom_edition_tag_progress(int32_t done, int32_t total)
+{
+	map_loading_conversion(.55f + .2f * ((float)done / total));
+}
+
 /* Makes the tags custom_edition_cache_load loaded into `tag_cache` this
 build's: their resource offsets combined, their bytes converted, then
 checked as an Xbox map's tags are; then their bitmaps checked, their
@@ -695,9 +719,10 @@ static boolean custom_edition_cache_tags_convert(
 		COMBINED_BITMAPS_OFFSET,
 		COMBINED_SOUNDS_OFFSET);
 	/* (before the conversion, which silences sounds this build cannot play) */
-	custom_edition_sounds_decode(tag_cache, loaded_bytes, (long)COMBINED_DECODED_OFFSET,
-		COMBINED_BITMAPS_OFFSET - COMBINED_DECODED_OFFSET);
-	status = custom_edition_cache_convert(tag_cache, loaded_bytes, report->identity.name, &conversion);
+	custom_edition_sounds_decode(tag_cache, loaded_bytes, report->tag_count, (long)COMBINED_DECODED_OFFSET,
+		COMBINED_BITMAPS_OFFSET - COMBINED_DECODED_OFFSET, custom_edition_sound_progress);
+	map_loading_conversion(.55f);
+	status = custom_edition_cache_convert(tag_cache, loaded_bytes, report->identity.name, &conversion, custom_edition_tag_progress);
 	if (status != _cache_file_status_ok)
 	{
 		error(
@@ -751,16 +776,24 @@ static boolean custom_edition_cache_tags_convert(
 			"custom edition: %ld HUD elements drawn from Halo PC's double resolution bitmaps were given half their scale",
 			(long)conversion.hud_placements_rescaled);
 	}
+	if (conversion.effects_made_deterministic)
+	{
+		error(_error_silent, "custom edition: %ld effects Halo PC marks deterministic were marked so for this build",
+			(long)conversion.effects_made_deterministic);
+	}
 	if (conversion.score_hint_converted)
 	{
 		error(_error_silent, "custom edition: the multiplayer score hint names the BACK button where Halo PC names a key");
 	}
 
-	return custom_edition_cache_tags_validate(tag_cache, report) &&
-		custom_edition_bitmaps_verify(tag_cache, loaded_bytes) &&
-		custom_edition_reordered_bitmaps_find(tag_cache, loaded_bytes, custom_edition_cache_globals.behaviours) &&
-		custom_edition_scripts_convert(tag_cache, loaded_bytes) &&
-		custom_edition_cache_models_convert(tag_cache, report);
+	map_loading_conversion(.75f);
+	if (!custom_edition_cache_tags_validate(tag_cache, report)) return FALSE;
+	map_loading_conversion(.85f);
+	if (!custom_edition_bitmaps_verify(tag_cache, loaded_bytes) ||
+		!custom_edition_reordered_bitmaps_find(tag_cache, loaded_bytes, custom_edition_cache_globals.behaviours) ||
+		!custom_edition_scripts_convert(tag_cache, loaded_bytes)) return FALSE;
+	map_loading_conversion(.92f);
+	return custom_edition_cache_models_convert(tag_cache, report);
 }
 
 /* Whether Custom Edition maps may run (game.custom_edition) and the map
@@ -1113,12 +1146,14 @@ struct cache_file_tag_header *custom_edition_cache_tags_load(
 	struct custom_edition_cache_globals *globals = &custom_edition_cache_globals;
 	uint8_t *tag_cache = halo_custom_edition_tag_cache();
 	struct custom_edition_load_report report;
+	struct cache_file_source source;
 	struct cache_file_identity identity;
 	char path[MAP_PATH_SIZE];
 	enum cache_file_status status;
 	short type;
 
 	assert(!globals->tags_loaded);
+	map_loading_begin(FALSE, modern_shadows_requested_mode());
 	if (!tag_cache)
 	{
 		error(_error_silent, "custom edition: cannot load the map '%s': %s", map_name,
@@ -1184,8 +1219,10 @@ struct cache_file_tag_header *custom_edition_cache_tags_load(
 		return NULL;
 	}
 
+	source = globals->map.source;
+	source.read = custom_edition_loading_read;
 	status = custom_edition_cache_load(
-		&globals->map.source,
+		&source,
 		globals->resource_maps,
 		tag_cache,
 		CUSTOM_EDITION_TAG_CACHE_BYTES,
@@ -1203,6 +1240,7 @@ struct cache_file_tag_header *custom_edition_cache_tags_load(
 		return NULL;
 	}
 	custom_edition_cache_report_log(&report);
+	map_loading_conversion(.15f);
 	if (!custom_edition_cache_tags_convert(tag_cache, &report))
 	{
 		error(_error_silent, "custom edition: cannot run '%s'", path);

@@ -219,10 +219,12 @@ symbols in this file:
 #include "effects/effects.h"
 #include "game/cheats.h"
 #include "mcc_script_effects.h" /* port: MCC host-approved ammunition prediction */
+#include "muzzle_lighting.h" /* port: port/linux/game/muzzle_lighting.c */
 #include "mcc_campaign.h" /* port: MCC host-approved reserve/battery prediction */
 #include "game/game.h"
 #include "game/game_engine.h"
 #include "infection.h" /* port: port/linux/game/infection.c */
+#include "headhunter.h" /* port: port/linux/game/headhunter.c */
 #include "game/players.h"
 #include "game/aim_assist.h" /* port: the reticle's read-only shot direction */
 #include "interface/first_person_weapons.h"
@@ -929,9 +931,11 @@ void weapon_delete(
 	object_delete_initial_recursive) */
 	if (game_engine_running() && !network_objects_client_deleting())
 	{
-		/* port: (but an Infection zombie's skull: infection.c) */
+		/* port: (but an Infection zombie's skull: infection.c, or a
+		Headhunter skull on the ground: headhunter.c) */
 		match_assert("c:\\halo\\SOURCE\\items\\weapons.c", 234,
-			!weapon_is_flag(weapon_index) || infection_can_delete_skull(weapon_index));
+			!weapon_is_flag(weapon_index) || infection_can_delete_skull(weapon_index) ||
+			headhunter_can_delete_skull(weapon_index));
 	}
 
 	return;
@@ -2665,6 +2669,8 @@ static void trigger_create_projectiles(
 				projectile_object_index= object_new(&data);
 				if (projectile_object_index!=NONE)
 				{
+					/* port: associate the optional firing light with its launching weapon. */
+					muzzle_lighting_projectile_created(projectile_object_index, weapon_index);
 					if (inside_bsp)
 					{
 						real_point3d camera_position;
@@ -2935,6 +2941,7 @@ static void weapon_trigger_fire(
 			else
 			{
 				trigger_create_projectiles(weapon_index, trigger_index);
+				muzzle_lighting_shot(weapon_index, trigger_index); /* port: successful shot only */
 				ai_handle_unit_effect(owner_object_index, _ai_unit_effect_shooting, trigger_definition->firing_noise);
 			}
 		}

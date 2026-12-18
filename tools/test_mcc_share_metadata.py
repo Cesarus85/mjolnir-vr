@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 import pytest
-from mcc_test_support import png
+from mcc_test_support import chunk, png
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "port/linux/src"
@@ -93,10 +93,10 @@ def metadata_tool(tmp_path_factory):
         flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
     exe = work / ("metadata.exe" if windows else "metadata")
     files = ROOT / "port/windows/src/win32_files.c" if windows else SRC / "posix_files.c"
-    sources = [work / "driver.c", SRC / "mcc_share_metadata.c", SRC / "mcc_preview_image.c",
+    sources = [work / "driver.c", SRC / "mcc_share_metadata.c", SRC / "mcc_preview_image.c", SRC / "png_decode.c",
                SRC / "mcc_menu_metadata.c", SRC / "posix_mcc_preview.c", SRC / "mcc_manifest.c",
                SRC / "server_json.c", SRC / "steam_workshop.c",
-               ROOT / "port/linux/game/mcc_sha256.c", files, *sorted(ZLIB.glob("*.c"))]
+               SRC / "sha256.c", files, *sorted(ZLIB.glob("*.c"))]
     result = subprocess.run([compiler, *flags, "-std=gnu11", "-DZ_PREFIX", "-I", str(SRC), "-I", str(ZLIB),
                              *map(str, sources), "-o", str(exe)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
@@ -164,6 +164,14 @@ def test_only_referenced_files(metadata_tool, tmp_path, campaign):
     assert validate(metadata_tool, tmp_path, entries, campaign) == (1, [1] * len(entries))
     for addition in [(1, 2, "arbitrary.json"), (2, 3, "assets/unrelated.png"), (1, 2, "../outside.json")]:
         assert validate(metadata_tool, tmp_path, [*entries, addition], campaign)[0] == 0
+
+
+def test_indexed_previews_stay_local(metadata_tool, tmp_path):
+    package(tmp_path)
+    data, _ = png(channels=1, extra=chunk(b"PLTE", bytes(768)))
+    (tmp_path / "assets/first.png").write_bytes(data)
+    ok, entries = plan(metadata_tool, tmp_path)
+    assert ok and (2, 0, "assets/first.png") in entries
 
 
 def test_required_metadata_and_optional_picture(metadata_tool, tmp_path):

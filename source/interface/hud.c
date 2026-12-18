@@ -87,6 +87,7 @@ symbols in this file:
 #include "game/players.h"
 #include "interface/hud.h"
 #include "mcc_hud_draw.h" /* port: port/linux/game/mcc_hud_draw.c */
+#include "custom_edition_hud_scale.h" /* port: port/linux/game/custom_edition_hud_scale.c */
 #include "interface/hud_definitions.h"
 #include "interface/hud_messaging.h"
 #include "interface/hud_unit.h"
@@ -114,6 +115,7 @@ symbols in this file:
 #include "network_chat.h" /* port: port/linux/game/network_chat.c */
 #include "network_votekick.h" /* port: port/linux/game/network_votekick.c */
 #include "firefight.h" /* port: port/linux/game/firefight.c */
+#include "headhunter.h" /* port: port/linux/game/headhunter.c */
 #include "text/font_group.h"
 #include "text/text_group.h"
 #include "units/unit_definitions.h"
@@ -955,7 +957,10 @@ static void hud_draw_friendly_indicator(
 				bitmap,
 				&position,
 				&clip,
-				mcc_hud_bitmap_scale(interface_get_tag_index(_interface_bitmap_multiplayer_hud)), /* port: MCC bitmap units */
+				/* port: MCC bitmap units, or Halo PC's high resolution HUD's
+				(custom_edition_hud_scale.c) */
+				mcc_hud_bitmap_scale(interface_get_tag_index(_interface_bitmap_multiplayer_hud)) *
+					custom_edition_hud_bitmap_scale(interface_get_tag_index(_interface_bitmap_multiplayer_hud)),
 				0.0f,
 				1.0f);
 		}
@@ -1152,7 +1157,8 @@ static void hud_draw_player_name(
 	real_point3d head_position;
 	real_point3d view_position;
 	real_point2d screen_position;
-	wchar_t name[NUMBEROF(player->name) + 1];
+	/* port: and room for Headhunter's skulls after it */
+	wchar_t name[NUMBEROF(player->name) + 1 + 8];
 	real_argb_color color;
 	rectangle2d bounds;
 	struct font_header *font;
@@ -1166,15 +1172,16 @@ static void hud_draw_player_name(
 	distance = distance3d(&render.camera.position, &head_position);
 	if (!ally && distance >= enemy_range)
 		return;
-	if (!ally &&
-		(unit_get(player->unit_index)->unit.active_camouflage > 0.5f ||
-		!hud_player_name_in_sight(player->unit_index, &head_position)))
-	{
+	if (!ally && unit_get(player->unit_index)->unit.active_camouflage > 0.5f)
 		return;
+	/* port: project the indicator before casting an enemy visibility ray.
+	Keep the unshifted head for collision and test every drawable frame. */
+	{
+		real_point3d above = head_position;
+
+		above.z += 0.30000001f;
+		matrix4x3_transform_point(&render.frustum.world_to_view, &above, &view_position);
 	}
-	/* (where the game draws a teammate's triangle) */
-	head_position.z += 0.30000001f;
-	matrix4x3_transform_point(&render.frustum.world_to_view, &head_position, &view_position);
 #ifdef HALO_ANDROID
 	if (vr_apart)
 	{
@@ -1183,9 +1190,11 @@ static void hud_draw_player_name(
 		short slot_bounds[4];
 		int slot;
 
+		if (!ally && !hud_player_name_in_sight(player->unit_index, &head_position))
+			return;
 		point[0] = head_position.x;
 		point[1] = head_position.y;
-		point[2] = head_position.z + (indicator ? 0.06f : 0.0f);
+		point[2] = head_position.z + 0.30000001f + (indicator ? 0.06f : 0.0f);
 		slot = halo_vr_add_name(point);
 		if (slot < 0)
 			return;
@@ -1225,6 +1234,8 @@ static void hud_draw_player_name(
 	{
 		if (!render_camera_view_to_screen(&render.camera, &render.frustum, &view_position, &screen_position))
 			return;
+		if (!ally && !hud_player_name_in_sight(player->unit_index, &head_position))
+			return;
 		x = (short)fast_ftol(screen_position.x) - render.camera.viewport_bounds.x0;
 		y = (short)fast_ftol(screen_position.y) - render.camera.viewport_bounds.y0;
 	}
@@ -1234,8 +1245,11 @@ static void hud_draw_player_name(
 			interface_get_tag_index(_interface_bitmap_multiplayer_hud), 0, 0);
 
 		if (bitmap)
+			/* port: match the MCC arrow's scale, or the Halo PC high
+			resolution HUD's (custom_edition_hud_scale.c) */
 			y -= (short)(bitmap->registration_point.y *
-				mcc_hud_bitmap_scale(interface_get_tag_index(_interface_bitmap_multiplayer_hud))); /* port: match the MCC arrow's scale */
+				mcc_hud_bitmap_scale(interface_get_tag_index(_interface_bitmap_multiplayer_hud)) *
+				custom_edition_hud_bitmap_scale(interface_get_tag_index(_interface_bitmap_multiplayer_hud)));
 	}
 	y -= 2;
 	font = font_definition_get(font_index);
@@ -1246,6 +1260,8 @@ static void hud_draw_player_name(
 	for (index = 0; index < (short)NUMBEROF(player->name); index++)
 		name[index] = player->name[index];
 	name[NUMBEROF(player->name)] = 0;
+	/* port: Headhunter's skulls carried after it, "Guven (4)" */
+	headhunter_name_with_skulls(headhunter_player_skulls(player_index), name, NUMBEROF(name));
 	hud_player_name_color(ally, &color);
 	if (ally)
 	{
@@ -1560,6 +1576,7 @@ void hud_draw_screen(
 	director_perspective perspective = director_get_perspective(render.local_player_index);
 
 	rasterizer_hud_begin();
+	halo_mod_hud_draw(TRUE); /* port: only this view's HUD draws use mod pictures */
 	if (player_index != NONE)
 	{
 		struct player_datum *player = player_get(player_index);
@@ -1629,6 +1646,7 @@ void hud_draw_screen(
 		mcc_hud_view_end(); /* port: no frame choice leaks to another view */
 	}
 
+	halo_mod_hud_draw(FALSE); /* port: subsequent draws use their own textures */
 	rasterizer_hud_end();
 	if (temporary_hud)
 	{

@@ -253,12 +253,15 @@ their blocks and in the HUD globals' messages. */
 an element without one, a number or the motion sensor's blips) */
 #define HUD_ELEMENT_BITMAP_OFFSET 0x24
 #define NO_HUD_BITMAP (-1)
-/* Halo PC's bitmap flags that halve the scale of a HUD element drawing the
-bitmap, as the element's own high resolution scale does (Invader's
-bitmap.json: "half hud scale", "force hud use highres scale") */
+/* Halo PC's bitmap flags for the HUD, as the halopc-restored tags use them
+(Invader's bitmap.json: "half hud scale", "quarter hud scale", "disable
+highres scale"): a HUD bitmap drawn at half or a quarter of its size, and one
+an element's high resolution scale does not halve
+(custom_edition_hud_scale.h has the same) */
 #define BITMAP_GROUP_FLAGS_OFFSET 0x06
 #define BITMAP_HALF_HUD_SCALE_BIT 4
-#define BITMAP_FORCE_HUD_HIGH_RESOLUTION_SCALE_BIT 7
+#define BITMAP_QUARTER_HUD_SCALE_BIT 7
+#define BITMAP_DISABLE_HIGH_RESOLUTION_SCALE_BIT 8
 #define UNIT_HUD_INTERFACE_GROUP_TAG 'unhi'
 #define UNIT_HUD_INTERFACE_BYTES 0x56C
 #define UNIT_HUD_INTERFACE_AUXILIARY_OVERLAYS_OFFSET 0x3A4
@@ -2957,6 +2960,51 @@ static void sound_prepare(
 	return;
 }
 
+/* An effect's flags: Halo PC's editing kit added "required for gameplay
+(cannot optimize out)" as the second, so its "must be deterministic", which
+its tools set on an effect that makes objects, lights or damage, is the
+third (Invader's effect.json); this build's is the second (effects.c), and
+it has no third. Each Custom Edition frag grenade and rocket explosion has
+the third, where the Xbox's maps have the same effects with the second.
+Read as it stands, such an effect would be one a machine makes only where
+its own players can see it (effect_update), and a dedicated server, which
+has no players of its own, would delete it before it made anything: a
+tripmine that an effect makes as a weapon never came to be on the server,
+and its clients deleted their own as the netcode does an object the host
+has not told them of. Halo PC's third flag is made this build's second.
+Its second is kept where it is, as this build has always read it (must be
+deterministic: an effect the game needs wherever it is seen); flags past
+the third are cleared; the first, deleted when its attachment deactivates,
+is the same in both. (Halo PC refuses an effect of its must be
+deterministic that particles make, as this build does, so its maps have
+none.) */
+#define EFFECT_GROUP_TAG 'effe'
+#define EFFECT_FLAGS_OFFSET 0
+#define EFFECT_FLAGS_BYTES 4
+#define EFFECT_DELETED_WHEN_INACTIVE_FLAG 0x1U
+#define EFFECT_REQUIRED_FOR_GAMEPLAY_FLAG 0x2U
+#define CUSTOM_EDITION_EFFECT_MUST_BE_DETERMINISTIC_FLAG 0x4U
+#define EFFECT_MUST_BE_DETERMINISTIC_FLAG 0x2U
+
+static void effect_flags_convert(
+	uint8_t *effect,
+	struct custom_edition_conversion_report *report)
+{
+	uint32_t flags = read_u32(effect + EFFECT_FLAGS_OFFSET);
+	uint32_t converted = flags & EFFECT_DELETED_WHEN_INACTIVE_FLAG;
+
+	if (flags & (EFFECT_REQUIRED_FOR_GAMEPLAY_FLAG | CUSTOM_EDITION_EFFECT_MUST_BE_DETERMINISTIC_FLAG))
+		converted |= EFFECT_MUST_BE_DETERMINISTIC_FLAG;
+	if (converted != flags)
+	{
+		write_u32(effect + EFFECT_FLAGS_OFFSET, converted);
+		if ((converted & EFFECT_MUST_BE_DETERMINISTIC_FLAG) && !(flags & EFFECT_MUST_BE_DETERMINISTIC_FLAG))
+			report->effects_made_deterministic++;
+	}
+
+	return;
+}
+
 /* A weapon's four exported functions: Halo PC has two inputs this build has
 not, primary and secondary firing on (17 and 18, Invader's weapon.json),
 after its primary and secondary firing, which they are made. */
@@ -3180,38 +3228,50 @@ static void hud_meters_convert(
 flag at half the size of its bitmap, and Custom Edition's HUD bitmaps are
 made for that: in Blood Gulch every flagged element draws a bitmap twice the
 size of the one its Xbox counterpart draws, and every other element one of
-the same size (docs/custom_edition_caches.md). A bitmap may ask the same of
-every element that draws it (hud_bitmap_halves_scale). This build has no
-such flags (hud_draw.c draws a bitmap at its size times the placement's
-scale), so the scale takes them in.
+the same size (docs/custom_edition_caches.md). A bitmap with Halo PC's HUD
+scale flags is drawn at its flags' scale instead (hud_bitmap_flags_scale):
+the halopc-restored HUD's ammo icons and meters, whose elements have the flag,
+draw at the stock ones' size at a quarter, as the backgrounds without it do.
+A bitmap may also keep the element's flag from halving it (disable highres
+scale). This build has no such flags (hud_draw.c draws a bitmap at its size
+times the placement's scale), so the scale takes them in.
 
 Halo PC reads the placement's flag only on statics, meters and numbers, as
 Chimera found (adapted from Chimera, by SnowyMouse): crosshair and overlay
-items are halved by their bitmap's flags alone. A number keeps its flag,
-which hud_draw_numbers reads: its scale is not its digits'. */
+items are scaled by their bitmap's flags alone (reads_high_resolution
+false), and one drawing an unflagged bitmap is left as it is. A number keeps its flag, which hud_draw_numbers reads: its scale is
+not its digits'. */
 static void hud_placement_convert(
 	uint8_t *placement,
-	int bitmap_halves_scale,
+	float bitmap_scale,
+	int bitmap_disables_high_resolution,
+	int reads_high_resolution,
 	struct custom_edition_conversion_report *report)
 {
 	uint16_t flags = read_u16(placement + HUD_PLACEMENT_SCALING_FLAGS_OFFSET);
+	float scale = bitmap_scale;
 
-	if (flag_is_set(flags, HUD_SCALING_USE_HIGH_RESOLUTION_SCALE_BIT) || bitmap_halves_scale)
+	/* (an item drawing an unflagged bitmap is left as it is) */
+	if (flag_is_set(flags, HUD_SCALING_USE_HIGH_RESOLUTION_SCALE_BIT) && (reads_high_resolution || bitmap_scale != 1.0f))
 	{
-		write_f32(placement + HUD_PLACEMENT_WIDTH_SCALE_OFFSET, read_f32(placement + HUD_PLACEMENT_WIDTH_SCALE_OFFSET) * 0.5f);
-		write_f32(placement + HUD_PLACEMENT_HEIGHT_SCALE_OFFSET, read_f32(placement + HUD_PLACEMENT_HEIGHT_SCALE_OFFSET) * 0.5f);
+		if (reads_high_resolution && !bitmap_disables_high_resolution && bitmap_scale == 1.0f)
+			scale *= 0.5f;
 		write_u16(
 			placement + HUD_PLACEMENT_SCALING_FLAGS_OFFSET,
 			(uint16_t)(flags & ~(1U << HUD_SCALING_USE_HIGH_RESOLUTION_SCALE_BIT)));
+	}
+	if (scale != 1.0f)
+	{
+		write_f32(placement + HUD_PLACEMENT_WIDTH_SCALE_OFFSET, read_f32(placement + HUD_PLACEMENT_WIDTH_SCALE_OFFSET) * scale);
+		write_f32(placement + HUD_PLACEMENT_HEIGHT_SCALE_OFFSET, read_f32(placement + HUD_PLACEMENT_HEIGHT_SCALE_OFFSET) * scale);
 		report->hud_placements_rescaled++;
 	}
 
 	return;
 }
 
-/* whether the bitmap a HUD element draws (its tag reference) has Halo PC's
-half HUD scale or force HUD high resolution scale flag */
-static int hud_bitmap_halves_scale(
+/* Bitmap flags for the tag reference drawn by a HUD element. */
+static uint16_t hud_bitmap_scale_flags(
 	struct load_state const *state,
 	uint8_t const *reference)
 {
@@ -3220,7 +3280,6 @@ static int hud_bitmap_halves_scale(
 	int32_t handle = read_s32(reference + TAG_REFERENCE_INDEX_OFFSET);
 	uint8_t const *instance;
 	uint32_t offset;
-	uint16_t flags;
 
 	if (!instances || handle == NO_TAG_INDEX || ((uint32_t)handle & ABSOLUTE_INDEX_MASK) >= (uint32_t)tag_count)
 	{
@@ -3232,9 +3291,22 @@ static int hud_bitmap_halves_scale(
 	{
 		return 0;
 	}
-	flags = read_u16(state->tag_cache + offset + BITMAP_GROUP_FLAGS_OFFSET);
+	return read_u16(state->tag_cache + offset + BITMAP_GROUP_FLAGS_OFFSET);
+}
 
-	return flag_is_set(flags, BITMAP_HALF_HUD_SCALE_BIT) || flag_is_set(flags, BITMAP_FORCE_HUD_HIGH_RESOLUTION_SCALE_BIT);
+/* the size a bitmap's flags draw it at: a quarter for the 0.25 HUD scale,
+else half for the 0.5 one. The halopc-restored HUD's bitmaps, four times
+the stock ones' pixels, set both: the 0.5 for MCC, whose HUD canvas is twice
+the size, the 0.25 for Halo PC; they draw at the stock HUD's size with a
+quarter, not the eighth the two would multiply to */
+static float hud_bitmap_flags_scale(
+	uint16_t flags)
+{
+	if (flag_is_set(flags, BITMAP_QUARTER_HUD_SCALE_BIT))
+		return 0.25f;
+	if (flag_is_set(flags, BITMAP_HALF_HUD_SCALE_BIT))
+		return 0.5f;
+	return 1.0f;
 }
 
 /* the placement at `placement_offset` in each element of the block at
@@ -3400,7 +3472,7 @@ static uint8_t *hud_conversion_block_elements(
 	return conversion->state->tag_cache + elements_offset;
 }
 
-/* an element's placement halved where Halo PC halves it; a crosshair's or
+/* an element's placement scaled where Halo PC scales it; a crosshair's or
 overlay's item's by its bitmap's flags alone (hud_placement_convert) */
 static void hud_conversion_placement(
 	void *context,
@@ -3409,17 +3481,10 @@ static void hud_conversion_placement(
 	int items)
 {
 	struct hud_conversion const *conversion = context;
-	int bitmap_halves_scale = bitmap && hud_bitmap_halves_scale(conversion->state, bitmap);
+	uint16_t bitmap_flags = bitmap ? hud_bitmap_scale_flags(conversion->state, bitmap) : 0;
 
-	if (items)
-	{
-		if (bitmap_halves_scale)
-			hud_placement_convert(placement, 1, conversion->report);
-	}
-	else
-	{
-		hud_placement_convert(placement, bitmap_halves_scale, conversion->report);
-	}
+	hud_placement_convert(placement, hud_bitmap_flags_scale(bitmap_flags),
+		flag_is_set(bitmap_flags, BITMAP_DISABLE_HIGH_RESOLUTION_SCALE_BIT), !items, conversion->report);
 
 	return;
 }
@@ -3572,7 +3637,7 @@ cleared, before the HUD placements are converted by them */
 static void bitmap_hud_scale_flags_clear(
 	struct load_state const *state)
 {
-	uint32_t const scale_flags = 1U << BITMAP_HALF_HUD_SCALE_BIT | 1U << BITMAP_FORCE_HUD_HIGH_RESOLUTION_SCALE_BIT;
+	uint32_t const scale_flags = 1U << BITMAP_HALF_HUD_SCALE_BIT | 1U << BITMAP_QUARTER_HUD_SCALE_BIT;
 	int32_t tag_index = NO_TAG_INDEX;
 	uint8_t *bitmap;
 
@@ -3586,10 +3651,7 @@ static void bitmap_hud_scale_flags_clear(
 	return;
 }
 
-/* hud_number_scale: the HUD digits' metrics halved, rounding up, and their
-bitmap given Halo PC's half HUD scale, so every number's digits are drawn
-at half size (adapted from Chimera, by SnowyMouse) */
-static void hud_digits_halve(
+static uint8_t *hud_digits_get(
 	struct load_state const *state)
 {
 	int32_t tag_index = NO_TAG_INDEX;
@@ -3599,11 +3661,18 @@ static void hud_digits_halve(
 		custom_edition_cache_block_element(state->tag_cache, state->used_bytes,
 			globals + GLOBALS_INTERFACE_BITMAPS_OFFSET, 0, INTERFACE_BITMAPS_HUD_DIGITS_OFFSET + TAG_REFERENCE_BYTES) :
 		NULL;
-	uint8_t *digits = interface_bitmaps ?
+	return interface_bitmaps ?
 		custom_edition_cache_tag_get(state->tag_cache, state->used_bytes,
 			read_u32(interface_bitmaps + INTERFACE_BITMAPS_HUD_DIGITS_OFFSET + TAG_REFERENCE_INDEX_OFFSET),
 			HUD_NUMBER_GROUP_TAG, HUD_NUMBER_BYTES) :
 		NULL;
+}
+
+/* hud_number_scale: the HUD digits' metrics halved, rounding up, and their
+bitmap given Halo PC's half HUD scale, so every number's digits are drawn
+at half size (adapted from Chimera, by SnowyMouse) */
+static void hud_digits_halve(struct load_state const *state, uint8_t *digits)
+{
 	uint8_t *bitmap;
 	int metric;
 
@@ -3628,6 +3697,74 @@ static void hud_digits_halve(
 	return;
 }
 
+/* Offsets in weapon_hud_number_element (hud_weapon.c). */
+enum {
+	HUD_NUMBER_RUNTIME_FLAGS = 2, HUD_NUMBER_VIEW = 4,
+	HUD_NUMBER_X = 0x24, HUD_NUMBER_Y = 0x26, HUD_NUMBER_SCALING = 0x30,
+	HUD_NUMBER_DIGITS = 0x68, HUD_NUMBER_FLAGS = 0x69, HUD_NUMBER_FRACTION = 0x6A,
+	HUD_WEAPON_NUMBER_BYTES = 0xA0
+};
+
+static int hud_is_padded_ammo_count(uint8_t const *number)
+{
+	int state = read_s16(number);
+	return (state == 0 || state == 1 || state == 4 || state == 5) &&
+		!(read_u16(number + HUD_NUMBER_RUNTIME_FLAGS) & 1) &&
+		flag_is_set(read_u16(number + HUD_NUMBER_SCALING), HUD_SCALING_USE_HIGH_RESOLUTION_SCALE_BIT) &&
+		number[HUD_NUMBER_FLAGS] == 1 && !number[HUD_NUMBER_FRACTION] &&
+		number[HUD_NUMBER_DIGITS] > 0 && number[HUD_NUMBER_DIGITS] <= 5;
+}
+
+static void hud_ammo_spacing_convert(struct load_state const *state, uint8_t *hud, uint8_t const *digits)
+{
+	int32_t count, i, j;
+	uint32_t offset;
+	int corner = read_s16(hud + 0x3C);
+	int advance = digits ? (int8_t)digits[HUD_NUMBER_METRICS_OFFSET + 1] : 0;
+	int half_width = digits ? ((int8_t)digits[HUD_NUMBER_METRICS_OFFSET] + 1) / 2 : 0;
+	uint8_t *numbers;
+
+	if (!loaded_block_get(hud + 0x78, CUSTOM_EDITION_TAG_CACHE_ADDRESS, state->used_bytes,
+		HUD_WEAPON_NUMBER_BYTES, &count, &offset) || !count)
+		return;
+	numbers = state->tag_cache + offset;
+	for (i = 0; i < count; i++)
+	{
+		uint8_t *flags = numbers + i * HUD_WEAPON_NUMBER_BYTES + HUD_NUMBER_RUNTIME_FLAGS;
+		write_u16(flags, read_u16(flags) & ~CUSTOM_EDITION_HUD_HALF_DIGIT_ADVANCE);
+	}
+	/* Right-anchored integer fields grow inwards. Compare the outer field's
+	last digit with the inner field's anchor on the same baseline. One HUD
+	pixel of vertical rounding is common between the two authored offsets. */
+	if ((corner != 1 && corner != 3) || advance < 2 || half_width <= 0 || count > 16 ||
+		flag_is_set(hud_bitmap_scale_flags(state, digits), BITMAP_HALF_HUD_SCALE_BIT))
+		return;
+	for (i = 0; i < count; i++)
+	{
+		uint8_t *outer = numbers + i * HUD_WEAPON_NUMBER_BYTES;
+		if (!hud_is_padded_ammo_count(outer))
+			continue;
+		for (j = 0; j < count; j++)
+		{
+			uint8_t *inner = numbers + j * HUD_WEAPON_NUMBER_BYTES;
+			int gap = read_s16(inner + HUD_NUMBER_X) - read_s16(outer + HUD_NUMBER_X);
+			int intervals = outer[HUD_NUMBER_DIGITS] - 1;
+			if ((read_s16(outer) ^ 1) != read_s16(inner) || !hud_is_padded_ammo_count(inner) ||
+				read_s16(outer + HUD_NUMBER_VIEW) != read_s16(inner + HUD_NUMBER_VIEW) ||
+				read_u16(outer + HUD_NUMBER_SCALING) != read_u16(inner + HUD_NUMBER_SCALING) ||
+				abs(read_s16(outer + HUD_NUMBER_Y) - read_s16(inner + HUD_NUMBER_Y)) > 1)
+				continue;
+			if (gap <= intervals * advance && gap >= intervals * ((advance + 1) / 2) + half_width)
+			{
+				write_u16(outer + HUD_NUMBER_RUNTIME_FLAGS, read_u16(outer + HUD_NUMBER_RUNTIME_FLAGS) |
+					CUSTOM_EDITION_HUD_HALF_DIGIT_ADVANCE);
+				write_u16(inner + HUD_NUMBER_RUNTIME_FLAGS, read_u16(inner + HUD_NUMBER_RUNTIME_FLAGS) |
+					CUSTOM_EDITION_HUD_HALF_DIGIT_ADVANCE);
+			}
+		}
+	}
+}
+
 char const *custom_edition_behaviour_name(
 	short behaviour)
 {
@@ -3640,10 +3777,12 @@ enum cache_file_status custom_edition_cache_convert(
 	uint8_t *tag_cache,
 	uint32_t loaded_bytes,
 	char const *map_name,
-	struct custom_edition_conversion_report *report)
+	struct custom_edition_conversion_report *report,
+	void (*progress)(int32_t done, int32_t total))
 {
 	struct load_state state;
 	uint8_t const *instances;
+	uint8_t *digits;
 	int32_t tag_count;
 	int32_t tag_index;
 
@@ -3660,9 +3799,10 @@ enum cache_file_status custom_edition_cache_convert(
 	{
 		bitmap_hud_scale_flags_clear(&state);
 	}
+	digits = hud_digits_get(&state);
 	if (flag_is_set(report->behaviours, _custom_edition_behaviour_hud_number_scale))
 	{
-		hud_digits_halve(&state);
+		hud_digits_halve(&state, digits);
 	}
 	for (tag_index = 0; tag_index < tag_count; tag_index++)
 	{
@@ -3671,6 +3811,7 @@ enum cache_file_status custom_edition_cache_convert(
 		struct shader_group_type const *shader_type = shader_group_type_get(group_tag);
 		uint32_t offset;
 
+		if (progress && !(tag_index % 32)) progress(tag_index, tag_count);
 		if (group_tag == SHADER_MODEL_GROUP_TAG &&
 			flag_is_set(report->behaviours, _custom_edition_behaviour_invert_detail_after_reflection) &&
 			tag_cache_offset(&state, read_u32(instance + TAG_INSTANCE_ADDRESS_OFFSET), SHADER_MODEL_FLAGS_OFFSET + 2, &offset))
@@ -3688,6 +3829,11 @@ enum cache_file_status custom_edition_cache_convert(
 			tag_cache_offset(&state, read_u32(instance + TAG_INSTANCE_ADDRESS_OFFSET), WEAPON_BYTES, &offset))
 		{
 			weapon_functions_convert(tag_cache + offset, report);
+		}
+		if (group_tag == EFFECT_GROUP_TAG &&
+			tag_cache_offset(&state, read_u32(instance + TAG_INSTANCE_ADDRESS_OFFSET), EFFECT_FLAGS_BYTES, &offset))
+		{
+			effect_flags_convert(tag_cache + offset, report);
 		}
 		if (group_tag == ANIMATION_GRAPH_GROUP_TAG &&
 			tag_cache_offset(&state, read_u32(instance + TAG_INSTANCE_ADDRESS_OFFSET), ANIMATION_GRAPH_BYTES, &offset))
@@ -3711,6 +3857,8 @@ enum cache_file_status custom_edition_cache_convert(
 				custom_edition_hud_definition_bytes(group_tag), &offset))
 		{
 			hud_placements_convert(&state, group_tag, offset, report);
+			if (group_tag == WEAPON_HUD_INTERFACE_GROUP_TAG)
+				hud_ammo_spacing_convert(&state, tag_cache + offset, digits);
 			hud_meters_convert(&state, group_tag, offset, report);
 		}
 		if (group_tag == UNICODE_STRING_LIST_GROUP_TAG &&

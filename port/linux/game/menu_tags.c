@@ -43,6 +43,7 @@ menu gets FRIENDLY FIRE too.
 
 #include "halo_menus.h"
 #include "halo_vr.h"
+#include "map_loading.h"
 #include "mcc_ui.h"
 #include "mcc_cache.h"
 #include "mcc_menu_preview.h"
@@ -50,6 +51,7 @@ menu gets FRIENDLY FIRE too.
 #include "networking/network_game_manager.h"
 #include "game/game_engine.h"
 #include "game_modes.h"
+#include "menu_switch.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -78,8 +80,12 @@ char const *ui_widget_event_handler_function_name(long function_index);
 void menu_tags_loaded(char const *map_name);
 void menu_tags_unloaded(void);
 char const *pc_menus_root_name(void);
+char const *menu_tags_main_menu_name(void);
+boolean menu_tags_pc_chosen(void);
 char const *pc_menu_function_name(long function_index);
 char const *pc_menu_game_data_input_name(long function_index);
+boolean pc_menu_custom_reticle_size(char *value, char *label, unsigned int capacity);
+boolean pc_menu_custom_draw_distance(char *value, unsigned int capacity);
 boolean pc_menu_tag(long tag_index);
 boolean pc_menu_frame_placement(struct bitmap_data const *bitmap, short *x, short *y, short *width, short *height);
 
@@ -278,6 +284,8 @@ struct pc_menu_setting
 	long value_count;
 	char const *values[MAXIMUM_STRINGS];
 	short loaded_index;
+	/* the value to show when the screen is gone back to, else NONE */
+	short kept_index;
 };
 
 /* ---------- globals */
@@ -365,7 +373,7 @@ static char const *const port_function_names[] =
 	"direct ip connect go", "direct ip edit field", "network settings edit a port", "network settings defaults",
 	"load game menu delete request", "load game menu delete finish",
 	"initialize sp level list solo", "dispose sp level list", "solo level set map", "set difficulty",
-	"port settings save", "port settings defaults", "controls binding slot",
+	"port settings save", "port settings defaults", "port settings keep", "controls binding slot",
 	"color picker menu initialize", "color picker menu dispose", "color picker select color",
 	"player profile list initialize", "player profile list dispose", "request del player profile",
 	"final del player profile",
@@ -382,11 +390,11 @@ static char const *const port_function_names[] =
 	"port steam init", "port steam close", "port steam choose", "port steam back",
 	"port pause end game", "port coop friendly fire",
 	"port coop begin", "port coop player 2 list initialize", "port coop player 2",
-	"port lobby open", "port lobby add player", "port lobby join", "port lobby leave",
+	"port browser page", "port browser favourite", "port lobby open", "port lobby page", "port lobby setup", "port lobby add player", "port lobby join", "port lobby leave",
 	"port join4 open", "port join4 back", "port join4 done", "port join4 playing", "port join4 opener",
 	"port join4 select", "port join4 join", "port join4 choosing", "port join4 leave", "port join4 ready",
 	"port join4 unready",
-	"port lobby player list initialize", "port lobby player choose",
+	"port lobby player list initialize", "port lobby player choose", "port lobby column",
 	"port lobby preview add", "port lobby preview leave",
 	/* (the gametype editor's: the Xbox's walk their rows by place, which the
 	PC version's screens changed) */
@@ -414,9 +422,10 @@ static char const *const port_function_names[] =
 	"port mods save",
 	"port controller init", "port controller close", "port controller defaults", "port controller save", "port controller bind", "port controller left", "port controller right",
 	/* (a dedicated server's map vote: menu_functions.c) */
-	"port map vote open", "port map vote choose",
+	"port map vote open", "port map vote choose", "port map vote move",
 	"port controller clear", "port controller cancel",
 	"port team red", "port team blue",
+	"port lan direct init", "port lan direct submit", "port lan direct dispose",
 };
 
 /* the PC version's game data functions that the Xbox's have not, from
@@ -453,6 +462,7 @@ static char const *const port_game_data_input_names[] =
 	"port map vote update",
 	/* (HDR Calibration's patterns, drawn by the renderer) */
 	"port hdr calibration",
+	"port shadow rows",
 };
 
 static struct
@@ -826,6 +836,22 @@ static long spinner_split(struct halo_menu_widget const *widget, boolean values,
 	long widths[MAXIMUM_STRINGS], heights[MAXIMUM_STRINGS];
 	long added, index;
 
+	if (widget->setting && !strcmp(widget->setting, "display.reticle_scale") && count < MAXIMUM_STRINGS)
+	{
+		char value[24], label[24];
+
+		if (pc_menu_custom_reticle_size(value, label, sizeof(value)))
+			count += split(values ? value : label, pieces + count);
+		return count;
+	}
+	if (widget->setting && !strcmp(widget->setting, "display.draw_distance") && count < MAXIMUM_STRINGS)
+	{
+		char value[24];
+
+		if (pc_menu_custom_draw_distance(value, sizeof(value)))
+			count += split(value, pieces + count);
+		return count;
+	}
 	if (widget->setting && (!strcmp(widget->setting, "audio.output_device") ||
 		!strcmp(widget->setting, "audio.input_device")))
 	{
@@ -1136,6 +1162,7 @@ static void setting_add(struct halo_menu_widget const *source, long definition_i
 	setting->definition_index = definition_index;
 	setting->setting = source->setting;
 	setting->loaded_index = NONE;
+	setting->kept_index = NONE;
 	setting->value_count = spinner_split(source, TRUE, setting->values);
 }
 
@@ -2631,8 +2658,9 @@ static boolean network_coop_campaign_map(void)
 }
 
 /* whether display.menus asks for the PC version's menus: "pc" in any case
-(a value neither "pc" nor "xbox" is said once in the log, and is the Xbox's) */
-static boolean menus_pc_chosen(void)
+(a value neither "pc" nor "xbox" is said once in the log, and is the Xbox's;
+menu_switch.c's too) */
+boolean menu_tags_pc_chosen(void)
 {
 	static boolean said;
 	char const *value = config_string("display.menus");
@@ -2675,6 +2703,7 @@ void menu_tags_loaded(
 	boolean game_map = strcmp(map_name, "ui") != 0;
 	boolean campaign = game_map && full_screen_campaign_map();
 	boolean coop = game_map && network_coop_campaign_map();
+	boolean pc_menus = menu_switch_pc_for_map(!game_map);
 
 	/* MCC owns its pause menus and uses these native Settings screens.
 	Do not patch embedded MCC campaign widgets. */
@@ -2691,7 +2720,7 @@ void menu_tags_loaded(
 	campaign's too, single player's or network co-op's, which also gets
 	FRIENDLY FIRE) */
 	if ((game_map && tag_loaded('Soul', MULTIPLAYER_COLLECTION) == NONE && !campaign) ||
-		!menus_pc_chosen())
+		!pc_menus)
 	{
 		return;
 	}
@@ -2699,7 +2728,9 @@ void menu_tags_loaded(
 	if (halo_vr_active() && strcmp(config_string("vr.menus"), "pc"))
 		return;
 mcc_settings:
+	map_loading_pulse();
 	menus = halo_menus_load();
+	map_loading_pulse();
 	if (!menus)
 		return;
 	memset(&build, 0, sizeof(build));
@@ -2753,6 +2784,7 @@ mcc_settings:
 	}
 	/* (the PC version's strings in the language of the Custom Edition the
 	maps come from, its loc.map's, unless English is chosen) */
+	map_loading_pulse();
 	locale = menus_language_maps() && custom_edition_locale_open();
 	for (index = 0; index < menus->string_list_count && !build.failed; index++)
 	{
@@ -2878,12 +2910,23 @@ char const *pc_menus_root_name(
 		if (tag_loaded(UI_WIDGET_DEFINITION_TAG, name) != NONE)
 		{
 			extern boolean pc_menu_profile_edit_begin(void);
+			extern boolean ui_widget_port_wait_for_profiles(void);
 
+			if (!ui_widget_port_wait_for_profiles())
+				return menu_tags_main_menu_name();
 			pc_menu_profile_edit_begin();
 			return name;
 		}
 		platform_log("menus: debug.menu_open: there is no widget named %s", open);
 	}
+	return menu_tags_main_menu_name();
+}
+
+/* the main menu's screen: the PC version's, when they are there, else the
+Xbox's */
+char const *menu_tags_main_menu_name(
+	void)
+{
 	return menu_tags.loaded && menu_tags.root[0] ? menu_tags.root : "ui\\shell\\main_menu\\main_menu";
 }
 
@@ -2997,4 +3040,17 @@ void pc_menu_widget_text_bounds(long tag, rectangle2d *bounds, short *text_offse
     struct ui_widget_definition const *definition = tag_get(UI_WIDGET_DEFINITION_TAG, tag);
     *bounds = definition->bounds;
     *text_offset = definition->horizontal_offset;
+}
+
+/* each choice owns its definition so the hit area can follow the
+card when the next ballot has a different number of choices */
+void pc_menu_widget_set_size(long tag, short width, short height)
+{
+	struct ui_widget_definition *definition;
+
+	if (!pc_menu_tag(tag))
+		return;
+	definition = tag_get(UI_WIDGET_DEFINITION_TAG, tag);
+	definition->bounds.x1 = definition->bounds.x0 + width;
+	definition->bounds.y1 = definition->bounds.y0 + height;
 }

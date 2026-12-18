@@ -3,7 +3,7 @@
 Like the Linux build (tools/linux_build.py), it compiles the game sources
 with clang for 32-bit x86 Windows (i686-pc-windows-msvc), adds the platform layer shared with
 Linux (``port/linux/src``) and the Windows parts in ``port/windows``, and
-links ``build/windows/halo.exe`` with lld. It is generated when
+links ``build/windows/OpenCE.exe`` with lld. It is generated when
 configure.py runs on Windows, or with configure.py --windows-cross, which
 cross-compiles it from Linux (tools/windows_cross_build.py) against the
 MSVC toolchain of --windows-vctools-dir and --windows-sdk-dir. See
@@ -22,13 +22,16 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .linux_build import (LINUX_PROFILE, MINIUPNPC_DIR, OPTIMISATION, WINDOWS_PROFILE, XDK_INCLUDE,
-                          build_repository,
-                          lto_mode, march_flag, miniupnpc_sources, pgo_mode, compile_launcher, configuration_defines,
-                          game_defines_and_includes, game_sources, musl_math_cflags, musl_math_sources, opus_cflags,
-                          opus_sources, pgo_profile, profile_use_flags, xdk_headers)
+from .linux_build import (EXPAT_SOURCES as LINUX_EXPAT_SOURCES, GAME_BASE_FLAGS, LINUX_PROFILE, MBEDTLS_DIR,
+                          MINIUPNPC_DIR, OPTIMISATION, PLATFORM_WARNING_FLAGS, THIRD_PARTY_INCLUDES, WINDOWS_PROFILE,
+                          XDK_INCLUDE, common_third_party_objects, compile_launcher, configuration_defines,
+                          game_defines_and_includes, game_sources, lto_mode, march_flag, mbedtls_sources,
+                          miniupnpc_sources, pgo_mode, pgo_profile, profile_use_flags, quote_path, updater_defines,
+                          xdk_headers)
 from .embed_assets import hud_assets_build, hud_configure_inputs, server_ui_build
 from .ninja_syntax import Writer
+from .release import version_key
+from . import talking_timer_pack
 from .windows_cross_build import cross_toolchain_prefix
 
 LINUX_DIR = Path("port/linux")
@@ -47,6 +50,9 @@ SDL_SHA256 = "1a784cb2a5c64d56fe7a62090fe9d242d9865f235e4ea9678f1a6ba4e693e7de"
 THIRD_PARTY = BUILD / "third_party"
 SDL_DIR = THIRD_PARTY / f"SDL3-{SDL_VERSION}"
 
+# Expat adds rand_s entropy on Windows.
+EXPAT_SOURCES = (*LINUX_EXPAT_SOURCES, "random_rand_s.c")
+
 # Flags shared by every unit. The Microsoft target gives the game the ABI it
 # was written against natively: 16-bit wchar_t, MSVC structure layout,
 # __declspec, calling conventions and COMDAT inline functions.
@@ -56,34 +62,6 @@ SDL_DIR = THIRD_PARTY / f"SDL3-{SDL_VERSION}"
 #  - no optimisations that assume the absence of MSVC-tolerated UB,
 #  - EBP frames (MSVC /Oy-): get_return_eip and the stack walker follow the
 #    frame chain.
-# the TOML parser the platform layer reads config.toml with (port_config.c)
-TOML_DIR = Path("port/third_party/tomlc17")
-EXPAT_DIR = Path("port/third_party/expat")
-EXPAT_SOURCES = ("xmlparse.c", "xmlrole.c", "xmltok.c", "random_rand_s.c")
-KCP_DIR = Path("port/third_party/kcp")
-MONOCYPHER_DIR = Path("port/third_party/monocypher")
-# internet play's DTLS with browsers (port/linux/src/posix_dtls.c)
-MBEDTLS_DIR = Path("port/third_party/mbedtls")
-# the port's zlib (port/third_party/zlib/zlib_prefixed.h), which inflates
-# the maps, the menus' and the HUD's PNGs and the updates
-ZLIB_DIR = Path("port/third_party/zlib")
-ZLIB_SOURCES = ("adler32.c", "crc32.c", "inffast.c", "inflate.c", "inftrees.c", "uncompr.c", "zutil.c")
-# (its names prefixed, and the one Z_PREFIX leaves, its error messages, which
-# the game's zlib names the same)
-ZLIB_DEFINES = ("-DZ_PREFIX", "-Dz_errmsg=z_port_errmsg")
-
-
-def updater_defines(release: bool) -> str:
-    """the self-updater's build (port/linux/src/updater.c): its number, from
-    HALO_BUILD_NUMBER (tools/ci_build.py gives it for builds of main; none
-    elsewhere, which never look for updates), and its configuration"""
-    number = os.environ.get("HALO_BUILD_NUMBER", "0")
-    if not number.isdigit():
-        number = "0"
-    flavor = "release" if release else "debug"
-    return (f'-DHALO_BUILD_NUMBER={number} -DHALO_BUILD_FLAVOR=\\"{flavor}\\" '
-            f'-DHALO_BUILD_REPOSITORY=\\"{build_repository()}\\"')
-
 WINDOWS_ABI_FLAGS = [
     "--target=i686-pc-windows-msvc",
     "-fms-extensions",
@@ -109,30 +87,12 @@ WINDOWS_ABI_FLAGS = [
     "-D_CRT_NON_CONFORMING_WCSTOK",
 ]
 
-GAME_FLAGS = [
-    "-std=gnu89",
-    "-w",
-    "-Wno-error=incompatible-pointer-types",
-    "-Wno-error=incompatible-function-pointer-types",
-    "-Wno-error=int-conversion",
-    "-Wno-error=implicit-function-declaration",
-    "-Wno-error=implicit-int",
-    "-Wno-error=return-type",
-]
+GAME_FLAGS = list(GAME_BASE_FLAGS)
 
 PLATFORM_FLAGS = [
     "-std=gnu11",
     "-DHALO_LINUX_PLATFORM_LAYER",
-    "-Wall",
-    "-Wno-unused-function",
-    "-Wno-unknown-pragmas",
-    "-Wno-microsoft-anon-tag",
-    "-Wno-pragma-pack",
-    "-Wno-ignored-attributes",
-    "-Wno-duplicate-decl-specifier",
-    "-Wno-missing-braces",
-    "-Wno-unused-variable",
-    "-Wno-ignored-pragmas",
+    *PLATFORM_WARNING_FLAGS,
     "-Wno-microsoft-enum-forward-reference",
     "-Wno-language-extension-token",
 ]
@@ -166,11 +126,6 @@ def windows_configure_inputs() -> List[Path]:
         LINUX_DIR / "game",
         *hud_configure_inputs(),
     ]
-
-
-def _quote(path: Any) -> str:
-    text = str(path).replace(os.sep, "/")
-    return f'"{text}"' if " " in text else text
 
 
 def fetch_sdl() -> None:
@@ -208,17 +163,23 @@ PROFILE_RUNTIME_HEADERS = [
 ]
 
 
-def windows_resources() -> Path:
-    """port/windows/halo.rc with the build's number (HALO_BUILD_NUMBER, as
-    updater_defines takes it) in place of @BUILD_NUMBER@, written to
+def windows_resources(name: str = "OpenCE") -> Path:
+    """port/windows/halo.rc with the public version and build number, written to
     build/windows (only when it changes, so that nothing is rebuilt for
     nothing): the resource compiler runs with /no-preprocess, which leaves it
     no #define to take the number from"""
     number = os.environ.get("HALO_BUILD_NUMBER", "0")
     if not number.isdigit():
         number = "0"
-    text = (PORT_DIR / "halo.rc").read_text(encoding="utf-8").replace("@BUILD_NUMBER@", number)
-    path = BUILD / "halo.rc"
+    version = os.environ.get("HALO_BUILD_VERSION", "")
+    numeric = f"1,0,{number},0"
+    if version:
+        major, minor, patch, _ = version_key(version)
+        numeric = f"{major},{minor},{patch},{number}"
+    text = (PORT_DIR / "halo.rc").read_text(encoding="utf-8").replace("@NUMERIC_VERSION@", numeric)
+    text = text.replace("@VERSION@", version or f"build-{number}")
+    text = text.replace("@EXECUTABLE@", name)
+    path = BUILD / f"{name}.rc"
     if not path.is_file() or path.read_text(encoding="utf-8") != text:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
@@ -310,7 +271,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
 
     tags_header = BUILD / "halo_msvc_tags.h"
     obj_dir = BUILD / "obj"
-    output = BUILD / "halo.exe"
+    output = BUILD / "OpenCE.exe"
     sdl_dll = BUILD / "SDL3.dll"
     cc = getattr(sln, "windows_cc", None) or "clang"
     prefix_header = PORT_DIR / "include" / "halo_windows_prefix.h"
@@ -357,10 +318,10 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
     n.variable("windows_rc", windows_rc(cc))
     n.rule(
         name="windows_rc",
-        command=f"$windows_rc /no-preprocess /I {_quote(PORT_DIR)} /FO $out $in",
+        command=f"$windows_rc /no-preprocess /I {quote_path(PORT_DIR)} /FO $out $in",
         description="WINDOWS RC $out",
     )
-    resources = BUILD / "halo.res"
+    resources = BUILD / "OpenCE.res"
     n.build(outputs=resources, rule="windows_rc", inputs=windows_resources(),
             implicit=[PORT_DIR / "opence-icon.ico"])
     n.rule(
@@ -380,7 +341,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
                    + ([] if getattr(sln, "port_release", False) else ["-fstack-protector-strong"]))
     sdl_include = SDL_DIR / "include"
     libs = " ".join(
-        [_quote(SDL_DIR / "lib" / "x86" / "SDL3.lib")]
+        [quote_path(SDL_DIR / "lib" / "x86" / "SDL3.lib")]
         + [f"-l{lib}" for lib in config.get("libraries", [])]
     )
     base_ldflags = [
@@ -459,16 +420,12 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
             f"-I{crt_include}",
             f"-I{linux_platform}",
             f"-I{PORT_DIR / 'include'}",
-            f"-I{TOML_DIR}",
-            f"-I{EXPAT_DIR}",
-            f"-I{KCP_DIR}",
-            f"-I{MONOCYPHER_DIR}",
-            f"-I{ZLIB_DIR}",
+            *THIRD_PARTY_INCLUDES,
             # halo_linux_winsock_names.h, but not the Linux build's C runtime
             # wrappers next to it
             f"-iquote {LINUX_DIR / 'include'}",
             "-Isource -Isource/cseries",
-            f"-I{_quote(sdl_include)}",
+            f"-I{quote_path(sdl_include)}",
             f"-I{XDK_INCLUDE}",
         ])
         win32_cflags = " ".join([
@@ -476,7 +433,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
             " ".join(WIN32_FLAGS),
             f"-I{posix_include}",
             f"-I{linux_platform}",
-            f"-I{_quote(sdl_include)}",
+            f"-I{quote_path(sdl_include)}",
         ])
         replaced = set(config.get("replaced_platform_sources", []))
         mbedtls_include = f"-I{MBEDTLS_DIR / 'include'}"
@@ -508,34 +465,13 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
                                          "-D_CRT_SECURE_NO_WARNINGS", "-D_WINSOCK_DEPRECATED_NO_WARNINGS", "-w"]))
         for source in embedded_assets:
             add_object(source, platform_cflags)
-        # the settings file's parser (port/third_party/tomlc17), with the
-        # platform layer's ABI and nothing else
-        add_object(TOML_DIR / "tomlc17.c", " ".join([abi, "-std=gnu11", "-w"]))
-        # the menus' XML parser (port/third_party/expat; menu_files.c), with
-        # its hash salt from rand_s
-        for name in EXPAT_SOURCES:
-            add_object(EXPAT_DIR / name, " ".join([abi, "-std=gnu11", f"-I{EXPAT_DIR}", "-w"]))
-        # internet play's reliable streams (port/third_party/kcp; p2p.c)
-        add_object(KCP_DIR / "ikcp.c", " ".join([abi, "-std=gnu11", "-w"]))
         # internet play's DTLS with browsers (port/third_party/mbedtls;
         # posix_dtls.c), on the Windows SDK (its entropy is BCryptGenRandom)
-        for source in sorted((MBEDTLS_DIR / "library").glob("*.c")):
+        for source in mbedtls_sources():
             add_object(source, " ".join([abi, *WIN32_FLAGS, mbedtls_include, f"-I{MBEDTLS_DIR / 'library'}",
                                          "-D_CRT_SECURE_NO_WARNINGS", "-w"]))
-        # voice chat's codec (port/third_party/opus)
-        for source in opus_sources():
-            add_object(source, opus_cflags(abi))
-        # internet play's signatures, for public games' listings
-        # (port/third_party/monocypher; p2p_crypto.c)
-        for name in ("monocypher.c", "monocypher-ed25519.c"):
-            add_object(MONOCYPHER_DIR / name, " ".join([abi, "-std=gnu11", "-w"]))
-        # the port's zlib
-        for name in ZLIB_SOURCES:
-            add_object(ZLIB_DIR / name, " ".join([abi, "-std=gnu11", *ZLIB_DEFINES, "-w"]))
-        # the game's sin, pow and the rest, the same on every port
-        # (port/include/halo_math.h)
-        for source in musl_math_sources():
-            add_object(source, musl_math_cflags(abi))
+        for source, cflags in common_third_party_objects(abi, EXPAT_SOURCES):
+            add_object(source, cflags)
 
         n.build(
             outputs=output,
@@ -558,7 +494,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         runtime_cflags = " ".join([
             "--target=i686-pc-windows-msvc", OPTIMISATION, "-g", "-gcodeview", "-w",
             "-D_CRT_SECURE_NO_WARNINGS", "-DCOMPILER_RT_HAS_ATOMICS=1",
-            f"-I{_quote(runtime / 'include')}", f"-I{_quote(runtime / 'lib' / 'profile')}",
+            f"-I{quote_path(runtime / 'include')}", f"-I{quote_path(runtime / 'lib' / 'profile')}",
         ])
         generate_dir = BUILD / "pgo-generate"
         runtime_objects: List[Path] = []
@@ -572,7 +508,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         n.build(outputs=obj, rule="windows_cc", inputs=PORT_DIR / "pgo" / "halo_profile_runtime.c",
                 variables={"cflags": runtime_cflags})
         runtime_objects.append(obj)
-        instrumented = generate_dir / "halo.exe"
+        instrumented = generate_dir / "OpenCE.exe"
         instrumented_dll = generate_dir / "SDL3.dll"
         # instrumented objects ask for LLVM's own runtime library, which
         # these objects replace
@@ -598,6 +534,19 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
     emit(obj_dir, output, lto_cflags + profile_use_flags(profile),
          lto_cflags + [OPTIMISATION] if lto_cflags else [], [], [profile] if profile else [])
     n.build(outputs=sdl_dll, rule="windows_copy", inputs=SDL_DIR / "lib" / "x86" / "SDL3.dll")
+    # Keep old shortcuts and the previous updater working without loading SDL
+    # or starting a graphics driver under the legacy name.
+    launcher = BUILD / "halo.exe"
+    launcher_obj = obj_dir / "legacy_launcher.o"
+    launcher_res = BUILD / "halo.res"
+    n.build(outputs=launcher_res, rule="windows_rc", inputs=windows_resources("halo"),
+            implicit=[PORT_DIR / "opence-icon.ico"])
+    n.build(outputs=launcher_obj, rule="windows_cc", inputs=PORT_DIR / "legacy_launcher.c",
+            variables={"cflags": "--target=i686-pc-windows-msvc -Os"})
+    subsystem = "-Wl,/SUBSYSTEM:WINDOWS,/ENTRY:mainCRTStartup" if getattr(sln, "port_release", False) else ""
+    n.build(outputs=launcher, rule="windows_link", inputs=[launcher_obj, launcher_res],
+            order_only=[output, sdl_dll],
+            variables={"ldflags": f"--target=i686-pc-windows-msvc -fuse-ld=lld {subsystem}", "libs": "-lkernel32"})
     # internet play's MQTT brokers, a file beside the game (network.brokers_file)
     brokers = BUILD / "brokers.txt"
     n.build(outputs=brokers, rule="windows_copy", inputs=Path("port/assets/network/brokers.txt"))
@@ -605,5 +554,6 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
     # (network.masters_file, server.masters_file)
     masters = BUILD / "masters.txt"
     n.build(outputs=masters, rule="windows_copy", inputs=Path("port/assets/network/masters.txt"))
-    n.build(outputs="windows", rule="phony", inputs=[output, sdl_dll, brokers, masters])
+    timer = talking_timer_pack.build(n, "windows", BUILD)
+    n.build(outputs="windows", rule="phony", inputs=[output, launcher, sdl_dll, brokers, masters, timer])
     n.newline()

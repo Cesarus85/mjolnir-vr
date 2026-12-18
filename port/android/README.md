@@ -15,9 +15,11 @@ devices, for example the Pixel 9 Pro XL.
 
 The Android build uses the platform layer of the Linux build
 (`port/linux/src`). Refer to [port/linux/README.md](../linux/README.md).
-Physical mice use the same control bindings. During play, F12 toggles mouse
-capture; captured mode hides Android's pointer and uses relative movement for
-continuous aiming, while releasing capture restores normal pointer behavior.
+Physical mice use the same control bindings. While playing, the mouse is
+captured: Android's pointer hides and its relative movement aims without
+stopping at the edge of the screen. In the menus and the scores after a game
+the capture is released, so the pointer shows again. F12 releases or
+captures it by hand.
 
 ## Importing MCC packages
 
@@ -99,6 +101,10 @@ endings (a Windows checkout has CRLF line endings, which the build's text
 tools do not accept), builds there, and puts the APK in
 `dist/android/app-debug.apk`. Only the changed files are copied, so the
 next build is incremental. Install the APK with the adb of Windows.
+
+The release archive contains `OpenCE.apk`. Android still identifies the
+app as `com.halo.decomp`, so a newer build signed with the same key
+updates the installed app and keeps its data.
 
 A build that you make yourself has a different signature from the builds
 of GitHub Actions. Android installs it only after you remove the app, and
@@ -247,7 +253,10 @@ on-screen keyboard instead, which the controller drives
 After a multiplayer game, the carnage report shows buttons in place of its
 prompt at the bottom: the host's CONTINUE goes on to the next game (PICK
 GAME), as A does, and LEAVE leaves the game, as B does (the host's LEAVE
-ends it for everyone). A client has LEAVE only. The buttons follow the touch
+ends it for everyone). A client has LEAVE only. In a network game whose
+text chat shows, CHAT, left of them, brings up Android's keyboard for a
+chat line to all the players (a tap above the keyboard or back cancels
+it, and no button is pressed while you type). The buttons follow the touch
 controls (`input.touch_controls`): while a controller is connected, or with
 `off`, the report shows the prompt as on the Xbox, and A and B act as before
 (`port/linux/game/touch_postgame.c`).
@@ -339,14 +348,14 @@ the paths. Refer to [port/linux/README.md](../linux/README.md#settings).
 Some video settings also apply on Android, with these notes; the first three
 have rows of their own in Video Setup:
 
-- `display.resolution_scaling` (`RESOLUTION` in the menus) is `"original"`
+- `display.resolution_scaling` (`RESOLUTION SCALING` in Display) is `"original"`
   (the default) for the Xbox's 640x480 scaled up, or `"native"` for the
   display's own resolution: sharper, but more work for the GPU, and the
   display must fit in the GPU's largest render target.
-- `display.max_fps` (`FRAME RATE LIMIT`) limits the frame rate while
+- `display.max_fps` (`FRAME RATE LIMIT` in Display) limits the frame rate while
   `display.vsync` is off: `0` (the default) is twice the display's refresh
   rate, `-1` no limit, or the most frames each second.
-- `display.show_fps` (`SHOW FRAMES`) draws the frame rate at the bottom right
+- `display.show_fps` (`SHOW FRAMES` in Graphics) draws the frame rate at the bottom right
   of a game, which is the quickest way to see what a device manages; the
   same setting on the other ports (`port/linux/README.md`).
 
@@ -360,7 +369,7 @@ These settings are only for Android:
 | `display.shader_cache` | `true` (the default): the linked shader programs are kept in `shader_cache` in the data folder (their binaries, the driver that made them and their sources), and each map's list of the programs it drew with; as a map loads, the programs on its list are made ready, so that its first frames do not wait for the driver to compile them. A driver update compiles them again from the kept sources. `false`: each program is compiled the first time it is drawn. The folder may be deleted at any time. |
 | `display.shader_worker` | `true` (the default): the shader programs are made on a thread of their own, whose GL context shares the game's (loaded from the shader cache, or compiled), and drawn with once there (`debug.shader_warm_up`: `"worker"`, `"load"` on the game's thread as a map loads, or `"off"`); a draw whose program is not made yet is left out for the frames it takes, and the frame does not wait. As a map loads, its own programs and then every map's (`shader_cache/all.txt`) are asked for. `false`: each is made on the game's thread when first drawn with. |
 | `display.stats_log` | `false` (the default): `true` writes a line a second to the log with the frame rate, the mode, the map, the renderer and the size of the 3D view, for a bug report or to compare two builds. |
-| `display.resolution_scaling` | Also Linux's, with another default on Android. `"original"` (the default): the game draws the 480 lines of the Xbox, which the display scales up. `"native"`: the game draws at the display's resolution (1080 lines on a 1080p phone). `"75%"`, `"50%"` or `"25%"`: that part of the display's resolution each way, scaled up: less for the GPU to draw, for more frames a second and less heat. Video Setup's Resolution Scaling sets it, from the next frame. |
+| `display.resolution_scaling` | Also Linux's, with another default on Android. `"original"` (the default): the game draws the 480 lines of the Xbox, which the display scales up. `"native"`: the game draws at the display's resolution (1080 lines on a 1080p phone). `"75%"`, `"50%"` or `"25%"`: that part of the display's resolution each way, scaled up: less for the GPU to draw, for more frames a second and less heat. Video Setup > Display > Resolution Scaling sets it, from the next frame. |
 | `debug.sample_seconds` | Refer to "Find problems". |
 | `debug.memory_watch` | `true` (the default): the app notices the game's writes to cached textures by page protection. `false`: it compares page contents once a frame instead, which is slower. Geometry uses the streaming path in either mode. Refer to "Limits". |
 
@@ -524,7 +533,7 @@ The guest is the game, the platform layer and a small runtime:
    (`tools/test_android_asm_convert.py`).
 3. The AArch64 assembler makes the objects.
 4. `ld.lld` links the objects with `guest/guest.ld` to a static image,
-   `build/android/halo_guest.elf`, at a fixed address above the Xbox memory
+   `build/android/opence_guest.elf`, at a fixed address above the Xbox memory
    (`include/halo_android_abi.h`).
 
 The APK contains the image as an asset.
@@ -537,7 +546,7 @@ and supplies the thread pointer and TLS.
 
 ### The host library
 
-`libmain.so` is an arm64 NDK library. The activity of SDL3 starts it
+`libopence.so` is an arm64 NDK library. The activity of SDL3 starts it
 (`app/.../HaloActivity.java`). The host library:
 
 - Reserves the address space of the guest below 4 GB: the Xbox memory at
@@ -575,7 +584,7 @@ Thus:
 1. The game operates in a process of its own (`:game`), with a fresh Java
    heap. The launcher, the import of a disc image and an earlier game do
    not leave objects there.
-2. At the start of that process, `HaloApplication` loads `libmain.so`. Its
+2. At the start of that process, `HaloApplication` loads `libopence.so`. Its
    `JNI_OnLoad` reserves the fixed addresses before the Java side
    allocates large objects.
 3. If ART's large object space is in the way, the host takes back only the
@@ -748,7 +757,7 @@ and reload, address reuse and allocation failure.
   the game. `files/debug.txt` is the log of the game.
 - If the guest code stops, the log shows the registers and the frame chain.
   To find the functions, enter
-  `llvm-symbolizer --obj=build/android/halo_guest.elf <address>`.
+  `llvm-symbolizer --obj=build/android/opence_guest.elf <address>`.
 - Set `sample_seconds = <seconds>` in `[debug]` of `config.toml`. The log
   then shows the program counter and the frame chain of each guest thread
   at this interval. This finds hangs on devices without root access.

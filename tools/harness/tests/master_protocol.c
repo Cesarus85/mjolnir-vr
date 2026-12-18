@@ -39,6 +39,7 @@ answers, and its answer to a master's probe and the probes' limits
 #undef WIPE_BUFFER
 #undef MIN
 
+#include "sha256.inc"
 #include "p2p_crypto.inc"
 #include "server_json.inc"
 
@@ -154,6 +155,7 @@ static struct
 {
 	int size;
 	char publisher[64];
+	char server_id[17];
 	char region[64];
 	int version;
 	int dedicated;
@@ -162,13 +164,14 @@ static struct
 static int entries_count;
 
 static int p2p_lobby_take_master_listing(const unsigned char *payload, int size, const char *publisher,
-	const char *region, int network_version_shown, int dedicated, const unsigned char *master_key_id)
+	const char *region, int network_version_shown, int dedicated, const unsigned char *master_key_id, const char *server_id)
 {
 	(void)payload;
 	if (entries_count < 4)
 	{
 		memcpy(entries_taken[entries_count].master_key_id, master_key_id, 8);
 		entries_taken[entries_count].size = size;
+		snprintf(entries_taken[entries_count].server_id, 17, "%s", server_id);
 		snprintf(entries_taken[entries_count].publisher, sizeof(entries_taken[entries_count].publisher), "%s", publisher);
 		snprintf(entries_taken[entries_count].region, sizeof(entries_taken[entries_count].region), "%s", region);
 		entries_taken[entries_count].version = network_version_shown;
@@ -285,6 +288,18 @@ static void key_of(const char *hex, unsigned char *key)
 	CHECK(hex_decode(hex, key, 32) == 32, "a vector's key is not 32 bytes: %s", hex);
 }
 
+static void set_publisher_key(const char *key)
+{
+#ifdef _WIN32
+	CHECK(_putenv_s("HALO_SERVER_PUBLISHER_KEY", key ? key : "") == 0, "could not set the publisher key");
+#else
+	if (key)
+		setenv("HALO_SERVER_PUBLISHER_KEY", key, 1);
+	else
+		unsetenv("HALO_SERVER_PUBLISHER_KEY");
+#endif
+}
+
 /* the publisher started as the vectors have it: its key, instance "main",
 the vectors' master in masters.txt */
 static void start_publisher(void)
@@ -294,7 +309,7 @@ static void start_publisher(void)
 	snprintf(masters, sizeof(masters), "# the vectors' master\nhttps://master.example.org %s\n",
 		VECTOR_MASTER_PUBLIC_KEY_TEXT);
 	file_masters = masters;
-	setenv("HALO_SERVER_PUBLISHER_KEY", VECTOR_PUBLISHER_SEED, 1);
+	set_publisher_key(VECTOR_PUBLISHER_SEED);
 	setting_instance = VECTOR_INSTANCE;
 	memset(&master, 0, sizeof(master));
 	server_master_start();
@@ -533,7 +548,7 @@ int main(int argc, char **argv)
 	{
 		unsigned char signature[64];
 
-		setenv("HALO_SERVER_PUBLISHER_KEY", VECTOR_PUBLISHER_SEED, 1);
+		set_publisher_key(VECTOR_PUBLISHER_SEED);
 		CHECK(publisher_sign(VECTOR_PROOF_NONCE, (int)strlen(VECTOR_PROOF_NONCE), signature), "no publisher key");
 		CHECK(!strcmp(hex_of(signature, 64), VECTOR_PROOF_SIGNATURE), "the proof is %s", hex_of(signature, 64));
 		return 0;
@@ -561,7 +576,7 @@ int main(int argc, char **argv)
 		char key_id[17], text[256], upper[65];
 		int index;
 
-		unsetenv("HALO_SERVER_PUBLISHER_KEY");
+		set_publisher_key(NULL);
 		file_key = NULL;
 		CHECK(!server_master_publisher(public_key, key_id), "a key without a file");
 		snprintf(text, sizeof(text), "# the operator's key\n\n   %s  # mine\n", VECTOR_PUBLISHER_SEED);
@@ -587,10 +602,10 @@ int main(int argc, char **argv)
 		CHECK(!server_master_publisher(public_key, key_id), "a commented key was taken");
 		/* (the environment's over the file's) */
 		snprintf(text, sizeof(text), "%s\n", VECTOR_MASTER_SEED);
-		setenv("HALO_SERVER_PUBLISHER_KEY", VECTOR_PUBLISHER_SEED, 1);
+		set_publisher_key(VECTOR_PUBLISHER_SEED);
 		CHECK(server_master_publisher(public_key, key_id) && !strcmp(key_id, VECTOR_PUBLISHER_KEY_ID),
 			"the file's key was taken over the environment's");
-		setenv("HALO_SERVER_PUBLISHER_KEY", "not a key", 1);
+		set_publisher_key("not a key");
 		CHECK(!server_master_publisher(public_key, key_id), "a bad HALO_SERVER_PUBLISHER_KEY was taken");
 		return 0;
 	}
@@ -968,6 +983,7 @@ int main(int argc, char **argv)
 			size = hex_decode(vector->bytes, bytes, sizeof(bytes));
 			memset(&listing, 0, sizeof(listing));
 			CHECK(listing_read(bytes, size, &listing), "%s: not read", vector->description);
+			CHECK(listing.bot_count == -1, "legacy listing reported a bot count");
 			CHECK(listing.signed_size == vector->signed_size && !memcmp(listing.key, host_key, 32),
 				"%s: signed %d bytes, by %s", vector->description, listing.signed_size, hex_of(listing.key, 32));
 			CHECK(listing_signed(bytes, &listing) == vector->valid, "%s: its signature %s", vector->description,
@@ -1007,6 +1023,20 @@ int main(int argc, char **argv)
 			bytes[index] ^= 0x20;
 		}
 		CHECK(listing_good(bytes, size), "the first listing was refused");
+		bytes[size - P2P_SIGNATURE_SIZE - STAMP_SIZE + 3] = P2P_MAP_MCC;
+		CHECK(listing_read(bytes, size, &listing) && listing.map_format == P2P_MAP_MCC,
+			"map format without a bot count");
+		CHECK(!listing_signed(bytes, &listing), "tampered map format accepted");
+		bytes[size - P2P_SIGNATURE_SIZE - STAMP_SIZE + 3] = 0;
+		bytes[size - P2P_SIGNATURE_SIZE - STAMP_SIZE + 1] = 1;
+		bytes[size - P2P_SIGNATURE_SIZE - STAMP_SIZE + 2] = 11;
+		CHECK(listing_read(bytes, size, &listing) && listing.player_count == 5 && listing.bot_count == 11,
+			"split at capacity");
+		CHECK(!listing_signed(bytes, &listing), "tampered bot count accepted");
+		bytes[size - P2P_SIGNATURE_SIZE - STAMP_SIZE + 2] = 12;
+		CHECK(!listing_read(bytes, size, &listing), "split beyond capacity accepted");
+		bytes[size - P2P_SIGNATURE_SIZE - STAMP_SIZE + 1] = 2;
+		CHECK(listing_read(bytes, size, &listing) && listing.bot_count == -1, "unknown stamp treated as a count");
 		return 0;
 	}
 	/* a listing is 140 to 268 bytes, of format 1, its names within their
@@ -1201,7 +1231,7 @@ int main(int argc, char **argv)
 		memset(large, 'x', sizeof(large));
 		server_base64_encode(large, (int)sizeof(large) - 150, large_base64);
 		snprintf(body, sizeof(body), "{\"protocol\":1,\"servers\":["
-			"{\"id\":\"a\",\"listing\":\"%s\",\"publisher\":{\"name\":\"Mil\\u0001enko's \\u00e9 servers, a name past "
+			"{\"id\":\"4c5f15237c866f6f\",\"listing\":\"%s\",\"publisher\":{\"name\":\"Mil\\u0001enko's \\u00e9 servers, a name past "
 			"thirty-two\"},\"region\":\"eu west!\",\"network_version\":38,\"dedicated\":true},"
 			"{\"id\":\"b\",\"listing\":7},"
 			"{\"id\":\"c\"},"
@@ -1213,6 +1243,8 @@ int main(int argc, char **argv)
 		entries_count = 0;
 		CHECK(take_list(body, (unsigned long)strlen(body), (const unsigned char *)"listedby") == 2 && entries_count == 2,
 			"%d entries taken of the 2 good ones", entries_count);
+		CHECK(!strcmp(entries_taken[0].server_id, "4c5f15237c866f6f") && !entries_taken[1].server_id[0],
+			"keep valid instance ids only");
 		CHECK(entries_taken[0].size == size && entries_taken[0].dedicated == 1 && entries_taken[0].version == 38,
 			"the first entry was taken as %d bytes, dedicated %d, version %d", entries_taken[0].size,
 			entries_taken[0].dedicated, entries_taken[0].version);

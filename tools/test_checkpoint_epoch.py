@@ -68,24 +68,24 @@ static void network_damage_new_game(void){}
 static void distributed_note_client_clock(long m,long t){(void)m;(void)t;clock_notes++;}
 static int distributed_machine_clock_fast(long m){(void)m;return 0;}
 static void error(int level,char const *fmt,...){(void)level;(void)fmt;}
-#define network_riding_map_handles_message(m,s) 0
-#define network_aim_assist_handles_message(m,s) 0
-#define network_shield_effects_handles_message(m,s) 0
+#define network_host_policy_handles_message(m,s) 0
 #define network_voice_handles_message(m,s) 0
 #define map_share_handles_message(m,s) 0
 #define mcc_share_game_handles_message(m,s) 0
 #define mcc_admission_handles_message(m,s) 0
 #define mcc_load_network_handles_message(m,s) 0
 #define network_map_vote_handles_message(m,s) 0
-#define network_riding_map_handle_message(m,p,s) ((void)0)
-#define network_aim_assist_handle_message(m,p,s) ((void)0)
-#define network_shield_effects_handle_message(m,p,s) ((void)0)
+#define network_lobby_handles_message(m,s) 0
+#define network_lobby_handle_message(m,p,s) ((void)0)
+#define network_chat_handles_lobby_message(m,s) 0
+#define network_host_policy_handle_message(m,p,s) ((void)0)
 #define network_voice_handle_message(m,p,s) ((void)0)
 #define map_share_handle_message(m,p,s,r) ((void)0)
 #define mcc_share_game_handle_message(m,p,s,r) ((void)0)
 #define mcc_admission_handle_message(m,p,s,r) ((void)0)
 #define mcc_load_network_handle_message(m,p,s,r) ((void)0)
 #define network_map_vote_handle_message(m,p,s,r) ((void)0)
+#define network_chat_handle_lobby_message(m,p,s,r) ((void)0)
 '''
     import re
     sizes = sorted(set(re.findall(r"\b(\w+_entry_size)\(", dispatch)))

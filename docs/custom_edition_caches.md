@@ -240,6 +240,18 @@ changed:
   tag handles of whatever map they were built with.
 - **Sounds this build cannot decode** (Custom Edition's Ogg Vorbis) are made
   unplayable, by emptying their pitch ranges, which the game skips.
+- **Effects' flags.** Halo PC's editing kit added *required for gameplay
+  (cannot optimize out)* as an effect's second flag, so its *must be
+  deterministic*, which its tools set on an effect that makes objects,
+  lights or damage, is the third, where this build's is the second. The
+  third becomes this build's second; the second stays as this build has
+  always read it (*must be deterministic*); *deleted when attachment
+  deactivates*, the first of both, is kept, and later flags are cleared. Read as they stood, such
+  effects were made only where the machine's own players could see them
+  (`effect_update`), and a dedicated server, which has none, deleted them
+  before they made anything: Bigass's tripmines, which an effect makes as
+  a weapon, never came to be on the server, and its clients deleted their
+  own as the netcode does an object the host has not told them of.
 - **Animation overlays naming animations that do not exist** are made to
   name none, which the game skips. Maps built with the editing kit can have
   them; Custom Edition reads past the graph's animations there, and this
@@ -259,13 +271,29 @@ changed:
   numbers (Chimera's `hud_bitmap_scale.cpp`): crosshair and overlay items
   keep their scale. A number's scale is not its
   digits', so a flagged number keeps the flag and `hud_draw_numbers` draws
-  its digits at half their size, spaced as the digits tag says. A bitmap may ask the
-  same of every element that draws it, with Halo PC's bitmap flags *half hud
-  scale* and *force hud use highres scale* (Invader's `bitmap.json`): an
-  element drawing such a bitmap (a static or meter, its bitmap after its
-  placement; a crosshair's or overlay's items, their crosshair's or
-  overlay's) gets half its scale too. None of the 18 Custom Edition maps on
-  hand, nor `bitmaps.map`, sets either.
+  its digits at half their size, spaced as the digits tag says. A bitmap
+  with the HUD scale flags Chimera reads (Invader's `bitmap.json`) is drawn
+  at the flags' scale instead, whatever the element's flag: *half hud scale*
+  at half its size, *quarter hud scale* at a quarter; *disable highres
+  scale* keeps the element's flag from halving an unflagged one. The
+  [halopc-restored](https://github.com/Aerocatia/halopc-restored) resource
+  maps' HUD bitmaps have four times the stock ones' pixels and set both
+  scale flags, the half for MCC's doubled HUD canvas and the quarter for
+  Halo PC: drawn at a quarter, they are the stock HUD's size, the ammo icons
+  and meters of flagged elements too (checked against the Xbox maps' HUD on
+  Coldsnap 20th Anniversary XL, which uses them). An element drawing such a
+  bitmap (a static or meter, its bitmap after its placement; a crosshair's
+  or overlay's items, their crosshair's or overlay's) gets the bitmap's
+  scale; the digits, the message icons, the triangle over a teammate, the
+  waypoints' arrows and the damage indicators, which have no placement of
+  their own, get it as they are drawn (`custom_edition_hud_scale.c`).
+  With replacement digits, the map's flags still control number placement
+  and waypoint spacing. A higher-resolution replacement scales the glyph
+  pixels to fit that layout. See the [before-and-after comparison on Bigass
+  v1.6](images/ce-hud-digit-replacement.jpg) with the same map and a 2x digit
+  texture replacement. None of
+  the 18 Custom Edition maps on hand, nor the stock `bitmaps.map`, sets these
+  flags.
 - **Maps made around Halo PC's own behaviour.** Chimera fixes Halo PC to draw
   as the Xbox does, and keeps a list of the maps made around Halo PC's way
   instead, by map name (in lower case) and tag data checksum, with the
@@ -282,6 +310,9 @@ changed:
   Not yet: Halo PC's fixed-function meters (`gearbox_meters`), its
   transparent chicago multiply, bump attenuation and environment shader
   types, the old widescreen HUD and embedded Lua.
+- **Ammo counters.** The loader checks the spacing of paired magazine and
+  reserve numbers when their HUD uses high-resolution digits. See the
+  [HUD guide](reading/hud_corrections.md#custom-edition-ammo-counters) for the layout rule.
 - **The score hint.** String 100 of `ui\multiplayer_game_text` is Halo PC's
   `Hold "%s" for score`, which Halo PC fills in with its score key; this
   build copies it as it is (`game_engine.c`, the press-back-for-score
@@ -538,6 +569,7 @@ checked against the sample maps.
 | Tag index (0x28 bytes, instances at 0x28, model data as file offsets) and tag instance (0x20 bytes, resource-map flag at 0x18) | same file (`s_cache_tag_header`, `s_cache_tag_instance`) |
 | OpenSauce's header at 0x70 begins with the `yelo` signature, where Custom Edition's header has padding, and has its flags (memory upgrades, mod data files, protected, game state upgrades, compression parameters) at 0x76 | OpenSauce `YeloLib/Halo1/cache/cache_files_structures_yelo.hpp` (`s_cache_header_yelo`) |
 | Tag cache at `0x40440000`, 23 MB; file size limits | OpenSauce `cache_constants.hpp`, `saved_game_constants.hpp` |
+| An effect's flags: deleted when attachment deactivates (first), required for gameplay (second), must be deterministic (third, set by the tools) | Invader `effect.json`; every Custom Edition frag grenade and rocket explosion effect has `0x4`, where the Xbox maps' same effects have `0x2` (`bloodgulch.map`: 8 effects of `0x2`, the rest `0x0`); in the Custom Edition maps of one server, 18752 effects have `0x0`, 931 `0x4`, 32 `0x6`, 10 `0x5`, 7 `0x1` and 1 `0x2` |
 | Resource map header and entries | OpenSauce `data_file_structures.hpp` |
 | Groups held by resource maps: bitmaps, sounds, fonts, unicode string lists, HUD message text | OpenSauce `blamlib/Halo1/cache/cache_files.cpp` (`cache_file_data_load`) |
 | Structure BSP reference (0x20), header (0x18), structure, lightmap and material layouts | OpenSauce `scenario_definitions.hpp`, `structure_bsp_definitions.hpp`; this build's `structure_bsp_definitions.h` agrees |

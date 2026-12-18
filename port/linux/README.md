@@ -1,7 +1,7 @@
 # Linux
 
 `ninja linux` compiles the game with clang for 32-bit x86 Linux. The result
-is a native executable, `build/linux/halo`. The game shows its graphics with
+is a native executable, `build/linux/opence`. The game shows its graphics with
 OpenGL 4.5. It plays sound through SDL3. It accepts keyboard, mouse and
 gamepad input.
 
@@ -84,7 +84,7 @@ include folders from `pkg-config`, which splits a path at its spaces, so the
 portable build stops with a message there.
 
 To see the glibc version that a build needs, enter
-`readelf -V build/linux/halo | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1`.
+`readelf -V build/linux/opence | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1`.
 
 ## Build the game
 
@@ -94,10 +94,12 @@ To see the glibc version that a build needs, enter
 
 ## Start the game
 
-Enter `build/linux/halo`.
+Enter `build/linux/opence`. Keep `halo` beside it for older shortcuts,
+scripts and updaters. If your archive manager lost the execute bits, run
+`chmod +x opence halo halo-server` in the extracted release folder.
 
 To play on a Steam Deck, unpack `halo-linux-release.zip` into a folder (in
-Desktop Mode), and add `halo` to Steam as a non-Steam game ("Add a Game" in
+Desktop Mode), and add `opence` to Steam as a non-Steam game ("Add a Game" in
 the Games menu of Steam). The game then starts in Game Mode as well. Refer
 to "Steam Deck".
 
@@ -137,8 +139,8 @@ the game asks for the disc image again at the next start.
 ### Steam Deck
 
 Do the set-up in Desktop Mode: unpack the release, put `maps/` next to
-`halo` (or start the game one time to copy it from a disc image), and add
-`halo` to Steam. Then start the game from the library in Game Mode.
+`opence` (or start the game one time to copy it from a disc image), and add
+`opence` to Steam. Then start the game from the library in Game Mode.
 
 - Screen: the game fills the screen without borders (`display.mode` empty,
   thus borderless). The 3D view and the HUD have the shape of the screen
@@ -219,7 +221,7 @@ The settings are in `config.toml` next to the executable. Refer to
 
 If the game stops because of a fatal signal, it writes the address and a
 backtrace to the standard error. To find the function at the address, enter
-`addr2line -e build/linux/halo <address>`.
+`addr2line -e build/linux/opence <address>`.
 
 ## Controls
 
@@ -320,8 +322,13 @@ other functions behind the screens are not wired to this game yet
 (`port/assets/menus/UNWIRED.md`): the lists they fill (profiles, maps,
 servers, key bindings) are empty, and the settings they change do not
 change. The screens open, close and move between each other as the PC
-version's. `display.menus = "xbox"` gives the Xbox's menus, which start every
-kind of game.
+version's. `display.menus = "xbox"` (Settings > Video Setup > User Interface > Main Menu)
+gives the Xbox's menus, which start every kind of game but have no server
+browser, internet play or the port's settings screens. On the Xbox's main
+menu, Y (the keyboard's Tab), or a click or tap on the line at its bottom
+left, switches back to the PC version's. On a touchscreen, PC MENUS stays
+available. On other displays the hint fades after five seconds and Y still works. The menus switch when the main
+menu has the focus again: after User Interface's OK, once Settings is closed.
 
 The menus' text is in the language of the Custom Edition whose `loc.map` is
 in `custom_maps` (French, German, Italian, Spanish and so on), as that
@@ -440,12 +447,14 @@ CUSTOM: OPENCE, the port's own gametypes (`game/game_modes.c`).
 | SWAT | Team Slayer with no shields, in which a shot to the head of any weapon kills (a bullet's, a plasma bolt's, a needle's or a shotgun pellet's, not a melee's or an explosion's). Everyone starts with a pistol and an assault rifle; no weapons are on the map, no one has grenades, and there is no motion sensor. |
 | Infection | Team Slayer. Humans are red and keep the map's weapons; zombies are blue, carry the Oddball skull and nothing else, move faster, hit harder with the skull, and cannot drive, pick up grenades or powerups. Once two players are alive the round counts down, then the host chooses the first zombies (a human is always left). A human killed by a zombie, by themselves or by a fall becomes a zombie, one killed by a teammate does not; a zombie respawns a zombie, and a player who joins late is one. The zombies win when no human is left, the humans when the round's time runs out (5 minutes). Each player scores a kill of the other side. The rules follow pull request #420's (`game/infection.c`). |
 | Gun Game | Free for all Slayer. Everyone starts with the first weapon of a list (the rocket launcher, the shotgun, the sniper rifle, the plasma rifle, the assault rifle, the needler, the plasma pistol, the pistol, of those the map has); each kill gives the killer the next, and a kill with the last wins. No one picks up a weapon, a weapon emptied is refilled, and a melee kill takes the victim back a weapon (`game/gun_game.c`). |
+| Headhunter, Team Headhunter | King of the Hill, free for all or on teams, with two hills in play at once, which move to others each minute, each showing its nav point while in view, with no arrow at the screen's edge to those out of it (a build without Headhunter shows none). A player killed by an enemy drops a skull and every skull they carried (one skull object per skull, up to 10, the rest shared among them), and one who kills themselves, falls, is killed by the map or by a teammate only the skulls they carried; one killed on a hill drops none (any they carried are delivered); walking over one picks it up, carried without being held. Stepping into a hill delivers every skull carried, a point each; the first to 25 (teams: 50) wins, in 10 minutes, respawning after 5 seconds with an assault rifle and a pistol. Ten delivered at once earn a Skullamanjaro. A skull no one picks up goes after 30 seconds. The chat tells each player their own skulls carried ("You have 3 skulls", to them alone), and everyone each delivery with the score, each Skullamanjaro and "Destination moved!" when the hills move. The announcer says nothing of a hill controlled or contested (a build without Headhunter still does). The names over players' heads show the skulls they carry, "Guven (4)" (`display.player_names`: allies always, enemies in sight). The skulls are the map's Oddball skull, which no one picks up as a weapon (`game/headhunter.c`). |
 | Hardcore Slayer, Hardcore CTF, Hardcore Oddball, Hardcore King | The team gametypes with Hardcore's rules: no motion sensor (the flag, the ball and the hill keep their nav points), no aim assist (no autoaim nor magnetism, for controllers and the mouse alike), friendly fire on, and a kill restores the killer's health, and their shields unless an overshield has them past full. |
 
 Edit Gametypes edits them as any gametype, and its OPENCE OPTIONS screen
 (after TEAMPLAY OPTIONS) gives any gametype these rules: its MODE (NONE,
 SWAT, INFECTION or GUN GAME: Slayer only; Infection is played on teams and
-Gun Game free for all, which the screen's OK sets), HARDCORE (any game
+Gun Game free for all, which the screen's OK sets; HEADHUNTER: King of the
+Hill only, whose score to win is in skulls), HARDCORE (any game
 type), and the mode's own options: Infection's first zombies, zombie speed,
 skull damage, zombie respawn time, countdown and zombie shields, and Gun
 Game's weapon order (strongest first, weakest first, or random, drawn by
@@ -454,10 +463,15 @@ keeps them with its PC options (`saved games/playlist_profile.c`, version 2
 of their block; a gametype saved before them has none), and the network
 game carries them to every machine (network version 35, `NETCODE.md`).
 Only the host decides each mode's events (Infection's zombies, Gun Game's
-weapons, Hardcore's restores); the clients take them from it as they take
-the rest of the game. The lobby and Server Setup name the gametype's mode.
-`debug.network_test` hosts them by name: `swat`, `infection`, `gun_game`,
-`hardcore`, `hardcore_ctf`, `hardcore_oddball` and `hardcore_king`
+weapons, Headhunter's skulls, Hardcore's restores); the clients take them
+from it as they take the rest of the game. A Headhunter host sends nothing
+of its own (the skulls each player carries go in King's state, in the bytes
+of who is on the hill, which no client reads): a build without Headhunter plays the game as King of the Hill,
+its scoreboard showing each skull as a second of time on the hill (0:07 for
+7 skulls), and the chat's lines the same. The lobby and Server Setup name
+the gametype's mode. `debug.network_test` hosts them by name: `swat`,
+`infection`, `gun_game`, `hardcore`, `hardcore_ctf`, `hardcore_oddball`,
+`hardcore_king`, `headhunter` and `team_headhunter`
 (`host:bloodgulch:infection`).
 
 ## Settings
@@ -474,29 +488,31 @@ file that cannot be parsed leaves every setting at its default; a word value
 needs its quotes (`menus = "pc"`, not `menus = pc`). The Settings menu (Video, Mouse, Audio, Network and Controls Setup)
 changes the useful settings, writes them into the file (only their lines
 change) and applies them at once, but `audio.enabled`, and `display.menus`
-from the next main menu.
+once the main menu has the focus again.
 
 Each setting has an environment variable. The environment variable changes
 the setting for one start of the game. It has priority over the file.
 
 | Setting | Default | Environment variable | Function |
 | --- | --- | --- | --- |
-| `display.mode` | `""` | `HALO_DISPLAY_MODE` | `"fullscreen"`: the display, taken at the mode of `display.resolution` (the nearest the display has), or at its desktop mode. `"borderless"`: a window over the whole desktop, whose mode does not change. `"windowed"`: a window of `display.window_size`. Empty: `display.fullscreen` decides (`true`: borderless). F11 changes between the window and the fullscreen mode. Video Setup sets it. |
+| `display.mode` | `""` | `HALO_DISPLAY_MODE` | `"fullscreen"`: the display, taken at the mode of `display.resolution` (the nearest the display has), or at its desktop mode. `"borderless"`: a window over the whole desktop, whose mode does not change. `"windowed"`: a window of `display.window_size`. Empty: `display.fullscreen` decides (`true`: borderless). F11 changes between the window and the fullscreen mode. Video Setup > Display sets it. |
 | `display.fullscreen` | `true` | `HALO_FULLSCREEN` | `true`: borderless, as `display.mode = "borderless"`. `false`: a window, as `display.mode = "windowed"`. Used when `display.mode` is empty. |
-| `display.resolution` | `"native"` | `HALO_RESOLUTION` | What fullscreen and borderless draw at: `"native"`, the display's own resolution, or `"<width>x<height>"`, such as `"1920x1080"`, 640x480 or more. Fullscreen sets the display to it. Borderless draws at it and scales the picture to the display, where the display has room for it. The picture has 480 lines of the game and the width of the resolution's shape. A window draws at its own size instead. Video Setup's Resolution sets it, from the display's modes; it shows with Fullscreen and Borderless. |
-| `display.resolution_scaling` | `"native"` (Android: `"original"`) | `HALO_RESOLUTION_SCALING` | `"native"`: the game draws at the resolution of the window, or of the display (or `display.resolution`) fullscreen. `"75%"`, `"50%"` or `"25%"`: the game draws at that part of it each way (`"50%"` of 1920x1080 is 960x540) and scales the picture up, for a GPU that cannot keep up with the full resolution. `"original"`: the game draws the 640x480 picture of the Xbox (on Android, 480 lines at the display's shape) and scales it up to the window or the display, whatever `display.mode` is. Video Setup sets it. |
-| `display.window_size` | `""` | `HALO_WINDOW_SIZE` | The size of the window, as `"<width>x<height>"`, such as `"1920x1080"`, 640x480 or more. You can change the size of the window; the game's picture takes its shape. Empty: `display.window_scale` decides. Video Setup's Window Size sets it, from sizes of each shape (4:3, 16:10, 16:9 and 21:9) that fit the desktop; it shows with Windowed. |
+| `display.resolution` | `"native"` | `HALO_RESOLUTION` | What fullscreen and borderless draw at: `"native"`, the display's own resolution, or `"<width>x<height>"`, such as `"1920x1080"`, 640x480 or more. Fullscreen sets the display to it. Borderless draws at it and scales the picture to the display, where the display has room for it. The picture has 480 lines of the game and the width of the resolution's shape. A window draws at its own size instead. Video Setup > Display > Resolution sets it, from the display's modes; it shows with Fullscreen and Borderless. |
+| `display.resolution_scaling` | `"native"` (Android: `"original"`) | `HALO_RESOLUTION_SCALING` | `"native"`: the game draws at the resolution of the window, or of the display (or `display.resolution`) fullscreen. `"75%"`, `"50%"` or `"25%"`: the game draws at that part of it each way (`"50%"` of 1920x1080 is 960x540) and scales the picture up, for a GPU that cannot keep up with the full resolution. `"original"`: the game draws the 640x480 picture of the Xbox (on Android, 480 lines at the display's shape) and scales it up to the window or the display, whatever `display.mode` is. Video Setup > Display sets it. |
+| `display.window_size` | `""` | `HALO_WINDOW_SIZE` | The size of the window, as `"<width>x<height>"`, such as `"1920x1080"`, 640x480 or more. You can change the size of the window; the game's picture takes its shape. Empty: `display.window_scale` decides. Video Setup > Display > Window Size sets it, from sizes of each shape (4:3, 16:10, 16:9 and 21:9) that fit the desktop; it shows with Windowed. |
 | `display.window_scale` | `2` | `HALO_WINDOW_SCALE` | Used when `display.window_size` is empty: the size of the window, as a multiple of 640x480. |
 | `display.vsync` | `true` | `HALO_NO_VSYNC=1` sets `false` | `true`: each frame waits for the display. |
 | `display.max_fps` | `0` | `HALO_MAX_FPS` | With vsync off, the most frames each second. `0`: twice the display's refresh rate. `-1`: no limit, which can hang some Intel graphics (Raptor Lake), resetting the desktop's graphics too. |
+| `display.nvidia_threading` | `"on"` | `HALO_NVIDIA_THREADING` | NVIDIA OpenGL on Windows and Linux. `"auto"` keeps your driver settings. `"on"` requests threaded optimisation at the next start. See [NVIDIA threading](#nvidia-threading). |
 | `display.frames_in_flight` | `3` | `HALO_FRAMES_IN_FLIGHT` | Windows and Linux: the most frames the GPU has queued, 1 to 8. Each frame waits until the GPU has finished the frame this many before it, so that the frames come evenly when the GPU is slower than the game. `0`: the driver decides, which on a slow GPU can give a long frame every few frames. Refer to "Frame rate". |
 | `display.anti_aliasing` | `"off"` | `HALO_ANTI_ALIASING` | The smoothing of jagged edges, which the Xbox did not have. `"off"`: none, as on the Xbox. `"fxaa"` or `"smaa"`: a pass over the 3D view after the game draws it. The HUD and the menus stay sharp. SMAA is the sharper and costs more. `"ssaa2x"`: the game draws at two times the resolution in each direction (at most the GPU's largest texture), and the picture is scaled down. The GPU does four times the work. Not with `display.resolution_scaling = "original"`. `"msaa2x"`, `"msaa4x"` or `"msaa8x"`: each pixel of the 3D view has that many samples (at most the GPU's). On Android, `"smaa"` gives FXAA and `"ssaa2x"` none. A change applies from the next frame. Refer to "Anti-aliasing" in "What operates". |
 | `debug.gpu_flush_draws` | `-1` | `HALO_GPU_FLUSH_DRAWS` | Flush the GPU's pipeline every this many draws. `-1`: every 3 on Intel graphics with Mesa's driver, which can otherwise hang in the game's long runs of small draws and reset the desktop's graphics too. `0`: never. |
 | `display.interpolation` | `true` | `HALO_INTERPOLATION` | `true`: one frame for each refresh of the display. `false`: 30 frames each second, as on the Xbox. Refer to "Frame rate". |
 | `display.menu_cursor` | `"large"` | `HALO_MENU_CURSOR` | Windows, Linux and the web: the menus' pointer for the mouse, the game's blue arrow, sized to the window as Halo PC's was: `"small"`, `"medium"`, `"large"` or `"extra_large"` (18, 24, 32 or 40 of the menus' 480 lines tall; on Windows at most 64 pixels, the largest standard cursor size, which older graphics drivers need to show it in fullscreen), or `"off"` for the system's pointer. MENU CURSOR in Settings > Mouse writes its choice here. |
 | `display.show_fps` | `false` | `HALO_SHOW_FPS=1` sets `true` | `true`: the frame rate at the bottom right of a game, counted over half a second and green from 30 frames each second, red below. The game's own counter, which the Xbox version's `display_framerate` console variable showed. Refer to "Frame rate". |
-| `display.direct_camera` | `true` | `HALO_DIRECT_CAMERA` | `true`: in first person, on foot, the view points where the player aims in each frame, not where the last tick left it. Refer to "Frame rate". |
+| `display.direct_camera` | `true` | `HALO_DIRECT_CAMERA` | `true`: in first person, on foot, the view points where the player aims in each frame, not where the last tick left it. Mouse Setup > Instant Aim sets it. Refer to "Frame rate". |
 | `display.fov` | `0.0` | `HALO_FOV` | The first-person view's field of view on foot, in degrees across at 16:9, from 20 to 150. `0`: the stock view. Refer to "Field of view". |
+| `display.reticle_scale` | `0.0` | `HALO_RETICLE_SCALE` | The aiming reticle's size, as a multiple of the stock reticle, from 0.25 to 4 (25% to 400%; the menu offers 50% to 200%). `0`: the reticle scales with `display.fov`, so that it stays on the aim. Refer to "Field of view". |
 | `display.viewmodel_fov` | `0.0` | `HALO_VIEWMODEL_FOV` | The first-person weapon's and hands' field of view, in degrees across at 16:9, from 20 to 150. `0`: the weapon's stock view, also when `display.fov` widens the world. Refer to "Field of view". |
 | `display.viewmodel_visible` | `true` | `HALO_VIEWMODEL_VISIBLE` | `true`: the first-person weapon, hands and what is attached to them are drawn. `false`: they are not; firing, animation, sound and lights go on, and other players' models are drawn. |
 | `display.passenger_third_person` | `false` | `HALO_PASSENGER_THIRD_PERSON` | Third-person view for the Warthog's passenger and the Scorpion's four passengers. Uses the gunner's camera on the Warthog and the driver's on the Scorpion, within the passenger's firing arc. Smooth entry and exit; weapon zoom is disabled while riding. The reticle follows the shot's centre ray. Local view only. In the campaign and co-op only: not in multiplayer, where seeing around the vehicle would be an advantage. |
@@ -506,9 +522,11 @@ the setting for one start of the game. It has priority over the file.
 | `display.high_res_hud` | `true` | `HALO_HIGH_RES_HUD` | `true`: the HUD (meters, counters, panels and their outlines, the motion sensor, reticles, waypoints, scopes) is drawn from the high-res assets in `port/assets/hud`, 8x the size of the maps' bitmaps. The bitmaps with English text keep the maps' own. `false`: the maps' own bitmaps. |
 | `display.hud_button_style` | `classic` | `HALO_HUD_BUTTON_STYLE` | Manual high-res gameplay button style: `classic`, `gems`, `menu_gems` (Xbox Dark Gems), `xbox_modern`, `ps_classic`, `ps_gems`, `ps_dark_gems`, `ps_modern`, `switch_classic`, `switch_gems`, `switch_modern`, `keyboard`. Keyboard uses current gameplay bindings and works with High-Res HUD off; select it with auto detection off. Existing Xbox artwork and saved tokens are unchanged. Applies to Xbox and Custom Edition prompts. |
 | `input.auto_button_detection` | `true` | `HALO_AUTO_BUTTON_DETECTION` | Gamepads > Button Appearance: restrict controller artwork to the assigned family. With Keyboard Glyphs enabled, keyboard/mouse activity selects gameplay keycaps; controller activity restores its artwork. Off uses the manual style. Detection runs independently of this choice. Controller artwork requires High-Res HUD; keyboard glyphs do not. |
-| `display.menu_button_glyphs` | `false` | `HALO_MENU_BUTTON_GLYPHS` | Apply the selected keyboard, Xbox, PlayStation or Switch style to existing PC-menu A/B/X/Y legends and inline face-button tokens. Keyboard uses fixed menu controls (Return, Esc, Del, Tab), independently of gameplay bindings. Does not require High-Res HUD; Xbox menu selection and ordinary text buttons stay native. |
-| `display.keyboard_glyphs` | `false` | `HALO_KEYBOARD_GLYPHS` | Gamepads > Button Appearance: opt in to automatic binding-aware keyboard/mouse gameplay prompts. Requires Auto Button Detection. Manual Keyboard style works with detection off independently of this setting. Enable Menu Glyphs separately to apply the same selection to PC-menu face-button legends. See [keyboard prompts](../../docs/reading/keyboard_prompts.md). |
-| `display.hud_bumper_style` | `original` | `HALO_HUD_BUMPER_STYLE` | Gamepads > Button Appearance: BUMPER STYLE offers `original` (Original Xbox black/white buttons) and `modern` (LB/RB), only for Xbox Classic, Xbox Gems and Xbox Dark Gems. Shared by local players and retained with automatic detection on. Requires High-Res HUD; other styles keep their own bumpers. |
+| `display.menu_button_glyphs` | `false` | `HALO_MENU_BUTTON_GLYPHS` | PC menu legends and inline face-button prompts use Xbox or PlayStation Dark Gems, Switch Gems, or keyboard keycaps according to the selected button family. Keyboard uses fixed menu controls (Return, Esc, Del, Tab), independently of gameplay bindings. Does not require High-Res HUD; Xbox menu selection and ordinary text buttons stay native. |
+| `display.map_selection_layout` | `"original"` on desktop and web, `"filmstrip"` on Android | `HALO_MAP_SELECTION_LAYOUT` | LOAD LEVEL, SELECT MAP, SELECT GAMETYPE and EDIT GAMETYPES, including MCC folders and the gametype editor’s option screens. With Main Menu set to PC, Video Setup > User Interface > Menu Style offers Default (`"original"`) and Modern (`"filmstrip"`). Use the bumpers or Q and E to switch between Standard, OpenCE and Custom gametypes. `"original"` lists ten names. `"filmstrip"` shows five rows with thumbnails. Both layouts use the same CHOOSE DIFFICULTY screen. |
+| `display.map_thumbnail_style` | `"default"` | `HALO_MAP_THUMBNAIL_STYLE` | With Main Menu set to PC, Video Setup > User Interface > Thumbnail Style changes previews in lobbies, games in progress, map voting and the Default selection layout. `"default"` fades the picture into the panel. `"original"` shows the inset picture with square corners and a thin blue border. |
+| `display.keyboard_glyphs` | `false` | `HALO_KEYBOARD_GLYPHS` | Gamepads > Button Appearance: opt in to automatic binding-aware keyboard/mouse gameplay prompts. Requires Auto Button Detection. Manual Keyboard style works with detection off independently of this setting. Enable Menu Glyphs to show keycaps in PC menus as well. See [keyboard prompts](../../docs/reading/keyboard_prompts.md). |
+| `display.hud_bumper_style` | `original` | `HALO_HUD_BUMPER_STYLE` | Gamepads > Button Appearance: BUMPER STYLE offers `original` (Original Xbox black/white buttons) and `modern` (LB/RB), only for Xbox Classic, Xbox Gems and Xbox Dark Gems. Shared by local players and retained with automatic detection on. Applies to the map selection tabs and to the HUD when High-Res HUD is enabled. Other styles keep their own bumpers. |
 | `input.controller_p1` | `""` | `HALO_CONTROLLER_P1` | P1 custom controller layout, including D-pad, communication, debug camera and unbound actions; empty uses the profile preset. Debug includes Cycle Camera (hold RB/Black for one second by default) to enter and leave flying view. Edit in Gamepad Setup > Button Remapping. See [format and behavior](../../docs/reading/controller_remapping.md). |
 | `input.controller_p2` | `""` | `HALO_CONTROLLER_P2` | P2 custom controller layout; empty uses the profile preset. Edit in Gamepad Setup > Button Remapping. See [format and behavior](../../docs/reading/controller_remapping.md). |
 | `input.controller_p3` | `""` | `HALO_CONTROLLER_P3` | P3 custom controller layout; empty uses the profile preset. Edit in Gamepad Setup > Button Remapping. See [format and behavior](../../docs/reading/controller_remapping.md). |
@@ -518,12 +536,38 @@ the setting for one start of the game. It has priority over the file.
 | `display.hud_button_style_switch` | `switch_classic` | `HALO_HUD_BUTTON_STYLE_SWITCH` | Switch preference while automatic detection is on: `switch_classic`, `switch_gems`, `switch_modern`. Preferences are per family; each split-screen viewport resolves its own assigned controller. See the [controller walkthrough](../../docs/reading/controller_buttons.md). |
 | `display.high_res_text` | `true` | `HALO_HIGH_RES_TEXT` | `true`: the menus' and HUD's text is drawn with the fonts in `port/assets/fonts` (Overpass, in place of the maps' Interstate) at the resolution the game draws at, laid out as before; the menus' titles are drawn from the high-res pictures in `port/assets/titles`, and the controller button icons from those in `port/assets/buttons`. `false`: the maps' bitmap fonts, titles and button icons. |
 | `display.widescreen_loading` | `true` | `HALO_WIDESCREEN_LOADING` | Widen the original loading screen, keeping its stock mask, sweep, blur and glow trails. Off keeps the central 4:3 framing. PC Settings > Video > Graphics, including from the PC-style pause menu. See [loading presentation](../../docs/loading_presentation.md). |
-| `display.shadow_resolution` | `128` | `HALO_SHADOW_RESOLUTION` | The size of the maps that the shadows of the objects are drawn in, in pixels each way: `128`, `256`, `512` or `1024` (other values go down to one of these). The game draws the shadow of each object into a map of 128x128 pixels, blurs it and projects it onto the ground. On a large screen, the edges of these shadows show steps that move when the object moves. A larger map makes the edges smooth; the blur is made wider to match, so the shadows are as soft as on the Xbox. Each doubling adds two passes of the blur. `128`: as on the Xbox. |
-| `display.menus` | `"pc"` | `HALO_MENUS` | `"pc"`: the PC version's menus, from the files in `port/assets/menus` and a `menus` folder next to `config.toml`. Refer to "Menus". `"xbox"`: the Xbox's menus. |
+| `display.shadow_resolution` | `128` | `HALO_SHADOW_RESOLUTION` | Modern shadow map size in pixels per side. The menu offers 128, 256, 512, 1024 and 2048. A saved value of 4096 or higher still renders at 4096 and appears as 2048 in the menu. Classic sizes each object up to 1024. |
+| `display.shadow_map_reuse` | `false` | `HALO_SHADOW_MAP_REUSE` | `true`: a shadow smaller than 160 pixels on the screen (in the game's 480 lines) has its map drawn every other frame, the objects taking turns; the frame between projects the map kept from the frame before where the object is now. A map is drawn again when its size, the light's direction or the object's size changes. The kept maps are in at most 64 MB of the GPU's memory: as many objects' as fit at `display.shadow_resolution` (128 up to 256; at 512, 113 on desktop OpenGL and 48 on OpenGL ES; at 1024, 40 and 12), the others' drawn each frame. Less GPU time with many shadows in view. `false`: each shadow's map is drawn each frame, as on the Xbox. |
+| `display.shader_prepare` | `false` | `HALO_SHADER_PREPARE` | Windows and Linux: prepare observed shader pairs and bounded opaque/transparent material variants during loading. Records GLSL recipes in `shader_cache/`, including when the driver binary cache is unavailable. Effects outside the pass still prepare on first use. |
+| `display.texture_prepare_mb` | `0` | `HALO_TEXTURE_PREPARE_MB` | Windows and Linux, Xbox/CE maps: load non-paletted textures through the existing cache before gameplay. Conservative budget in MiB, at most 128; zero disables. Does not change texture quality. |
+| `display.modern_shadows` | `"off"` | `HALO_MODERN_SHADOWS` | Classic, Hard or Soft. Hard and Soft shadow up to eight local lights per view. Changes take effect on map load. See the [renderer guide](../../docs/reading/modern_dynamic_shadows.md). |
+| `display.soft_shadow_filter` | `"pcss"` | `HALO_SOFT_SHADOW_FILTER` | Choose Soft Shadow Filter under Graphics > Shadows when Modern Soft is selected. Shadows stay sharp at contact and soften with distance from the caster. `"pcss"` samples a wider area. `"fast"` uses fewer samples and limits the blur. Applies on the next map load. |
+| `display.environment_sun` | `false` | `HALO_ENVIRONMENT_SUN` | Shadow nearby geometry and objects using the active sky direction. |
+| `display.sun_colour_tint` | `true` | `HALO_SUN_COLOUR_TINT` | Add sky-coloured sunlight with Modern Sun Shadows. Off preserves exposed lightmaps and casts neutral shadows using the same sky direction and authored power. |
+| `display.environment_fixtures` | `false` | `HALO_ENVIRONMENT_FIXTURES` | Fixture Shadows controls nearby baked fixtures and the flashlight beam. The menu writes both stored preferences. |
+| `display.emissive_shader_shadows` | `false` | `HALO_EMISSIVE_SHADER_SHADOWS` | With Modern Fixture Shadows, enables expanded emissive map surfaces and model lights. Off uses the original limited set of glowing map surfaces. Applies on the next map load. |
+| `display.flashlight_shadows` | `false` | `HALO_FLASHLIGHT_SHADOWS` | Earlier flashlight preference. Enabling either this or `display.environment_fixtures` enables the combined Fixture Shadows control. |
+| `display.flashlight_extra_slot` | `false` | `HALO_FLASHLIGHT_EXTRA_SLOT` | Give the active flashlight its own shadow slot. By default it shares the eight local slots. |
+| `display.environment_distant_sun` | `false` | `HALO_ENVIRONMENT_DISTANT_SUN` | Extend environmental sunlight shadows into the distance, including scoped views. Requires Sun Shadows. |
+| `display.near_shadow_filter` | `"default"` | `HALO_NEAR_SHADOW_FILTER` | In Modern Hard and Soft, `"default"` blends nearby sun shadow detail gradually. `"cheaper"` skips the intermediate shadow map to save GPU memory and rendering work. The change in detail is more visible as you move. Applies on the next map load. |
+| `display.sun_shadow_detail_range` | `12` | `HALO_SUN_SHADOW_DETAIL_RANGE` | Detailed sun shadows on eligible map geometry and objects begin fading at the selected distance (4, 8, 12, 16 or 20 world units). With Distant Sun Shadows enabled, they blend into the coarse sun shadow where it covers the scene. Otherwise they fade back to the map’s lighting. Wider ranges use more GPU memory where available. Applies on the next map load. |
+| `display.plasma_lighting` | `false` | `HALO_PLASMA_LIGHTING` | Illuminate the world and models from supported projectiles, including plasma bolts, armed plasma grenades and rockets. |
+| `display.muzzle_lighting` | `false` | `HALO_MUZZLE_LIGHTING` | Enable short-lived muzzle lights on supported handheld weapons and vehicle guns. |
+| `display.plasma_occlusion` | `false` | `HALO_PLASMA_OCCLUSION` | Test supported local lights against blockers. A successfully rendered shadow map takes over for that light. |
+| `display.jackal_shield_lighting` | `false` | `HALO_JACKAL_SHIELD_LIGHTING` | Enable light from the equipped Jackal shield. |
+| `display.covenant_shield_lighting` | `false` | `HALO_COVENANT_SHIELD_LIGHTING` | Enable light from stationary Covenant shield emitters. |
+| `display.vehicle_lighting` | `false` | `HALO_VEHICLE_LIGHTING` | Enable vehicle headlights and running lights, including Covenant engine lights. |
+| `display.world_lighting` | `false` | `HALO_WORLD_LIGHTING` | Enable supported powerup and teleporter lights. |
+| `display.fuel_rod_lighting` | `false` | `HALO_FUEL_ROD_LIGHTING` | Light nearby surfaces from exposed fuel rods. |
+| `display.weapon_glow` | `false` | `HALO_WEAPON_GLOW` | Light nearby surfaces from held energy weapons. The Weapon Glow menu group also controls fuel rods, the AR counter and Needler crystals. |
+| `display.ammo_counter_lighting` | `false` | `HALO_AMMO_COUNTER_LIGHTING` | Enable local blue spill from the assault rifle counter. |
+| `display.needler_lighting` | `false` | `HALO_NEEDLER_LIGHTING` | Soft pink-purple radial spill from held Needler crystals in first and third person, with enhanced masked needle emission. Nearby hands and housing receive light in every direction; farther downward spill fades to avoid a floor pool. Shares the bounded emitter pool; disabled by default. Unavailable on Android; saved values are ignored there. |
+| `display.menus` | `"pc"` | `HALO_MENUS` | `"pc"`: the PC version's menus, from the files in `port/assets/menus` and a `menus` folder next to `config.toml`. Refer to "Menus". `"xbox"`: the Xbox's menus, without the server browser, internet play or the port's settings screens (Y or Tab on their main menu switches back). Video Setup > User Interface > Main Menu. |
 | `display.menu_language` | `"maps"` | `HALO_MENU_LANGUAGE` | The PC menus' language. `"maps"`: the language of the Custom Edition whose `loc.map` is in `custom_maps` (English without one). `"english"`: English. The port's own lines are English. |
 | `display.player_names` | `"all"` | `HALO_PLAYER_NAMES` | In multiplayer, whose names are drawn above their heads: `"all"`, `"allies"`, `"enemies"` or `"none"`. An ally's name is drawn above the triangle the game shows over teammates. An enemy's name shows only within the motion sensor's reach, while the enemy is in sight and not camouflaged, so it never shows where an enemy hides. The gametype's motion tracker setting also applies: no names if it shows no players, only allies' if it shows only friends. |
 | `display.player_name_scale` | `1.0` | `HALO_PLAYER_NAME_SCALE` | How large the players' names are drawn: `1.0` is three quarters of the size of the HUD's text, from `0.25` to `4`. With high-res text, larger names are rasterized at their size, so they stay sharp. |
 | `display.match_timer` | `false` | `HALO_MATCH_TIMER` | `true`: a multiplayer game draws its clock at the bottom right, counting up from the game's first tick, which the items' respawn periods count from too: a weapon is back on the map at every multiple of its period on the clock. Campaign and co-op have none. MATCH TIMER in Settings > Network Setup > Multiplayer HUD. |
+| `display.time_remaining` | `true` | `HALO_TIME_REMAINING` | `true`: in a multiplayer game with a time limit, the HUD's messages (on the left, under the health and shield meters) count down its end as Halo Custom Edition and MCC do: `20:00 Remaining`, `15:00 Remaining`, `10:00 Remaining`, a line each minute from `5:00 Remaining` to `1:00 Remaining`, `:30 Remaining`, then a line a second from `:05 Remaining` to `:01 Remaining`, each fading as the game's messages do. A line whose time has already passed when the game starts or is joined is not shown. Each player's own setting, in a network game too: each machine counts from its own game time, so the host sends nothing for it. The Xbox game had no time limit; the countdown is on by default by the project's choice. TIME REMAINING in Settings > Network Setup > Multiplayer HUD. |
 | `display.text_chat` | `true` | `HALO_TEXT_CHAT` | Show the text chat of network games (Settings > Network Setup > Multiplayer HUD > TEXT CHAT). `false` hides its lines, and its keys and a controller's D-pad Up open nothing. Refer to "Text chat". |
 | `display.chat_style` | `"colors"` | `HALO_CHAT_STYLE` | The text chat's colours (Settings > Network Setup > Multiplayer HUD > CHAT TEXT): `"colors"`, the player's name in their team's colour and the text a pale blue; `"white"`, all of it white, as Custom Edition. |
 | `display.scoreboard_team_layout` | `"teams"` | `HALO_SCOREBOARD_TEAM_LAYOUT` | How the multiplayer scoreboard (hold BACK, or tab) lists a team game's players. `"teams"`: a column for each team, red on the left and blue on the right. `"score"`: all the players in order of score. With more players than fit, the mouse wheel and Page Up / Page Down scroll the scoreboard. |
@@ -536,21 +580,25 @@ the setting for one start of the game. It has priority over the file.
 | `display.stats_log` | `false` | `HALO_STATS_LOG` | `true`: a line a second in the log with the frame rate, the mode, the map, the renderer and the size of the 3D view (`STATS fps=120.2 mode=Slayer map=bloodgulch gpu="Adreno (TM) 735" res=1068x480`), so a graphics bug's report or two builds compared say which of them was running and at what frame rate. Nothing is drawn and nothing is sent. |
 | `display.per_pixel_lighting` | `false` | `HALO_PER_PIXEL_LIGHTING` | `false`: the models (characters, weapons, vehicles, scenery) are lit at each vertex and the light is blended between them, as on the Xbox. The light across a curved surface then shows facets, and a point light that passes close lights only the vertices it reaches. `true`: the models are lit at each pixel by the same lights (the ambient light, two distant lights and two point lights), which changes their look. |
 | `display.structure_culling` | `31` | `HALO_STRUCTURE_CULLING` | Which tests skip the triangles of the level (its walls, floors and terrain) that the camera cannot see before they are drawn, as bits added together: `1`, triangles outside the view; `2`, groups of triangles that all face away from the camera; `4`, single triangles that face away; `8`, smaller groups, so that more of them are skipped whole; `16`, the rooms nearest the camera first. Each test is conservative: the picture is the same, with fewer triangles drawn. `0`: the original walk, which draws every triangle of each visible room. The console's `structure_culling <bits>` changes it until the game quits, and `debug_structure_culling true` shows what was skipped (red: outside the view, blue: facing away). |
-| `display.shield_glow` | `false` | `HALO_SHIELD_GLOW` | `true`: as a unit's energy shield flares (hit, charging, falling), it lights what is around it and itself, as a plasma bolt does, in the shield shader's own color (a Spartan's gold, an Elite's blue), rising and falling with the flare seen on the body. An ordinary dynamic light of the game's, drawn with a light definition the map has (`shield_glow.c`). Up to 8 units near the camera. Video Setup's Extra Effects screen sets it. In a network game, the host's `network.shield_effects` decides, unless it is `players` (each player's own) or the game is co-op (always each player's own). |
-| `display.shield_glow_intensity` | `default` | `HALO_SHIELD_GLOW_INTENSITY` | The shield glow's reach and brightness: `default`, or `light_show` (three times as far, and at full strength from a third of the flare: a light is no brighter than full). The units glowing are those near any local player's camera, so each of a split screen's views has the same. Video Setup's Extra Effects screen sets it. In a network game, the host's `network.shield_effects` decides, unless it is `players` (each player's own) or the game is co-op (always each player's own). |
+| `display.shield_glow` | `false` | `HALO_SHIELD_GLOW` | `true`: as a unit's energy shield flares (hit, charging, falling), it lights what is around it and itself, as a plasma bolt does, in the shield shader's own color (a Spartan's gold, an Elite's blue), rising and falling with the flare seen on the body. An ordinary dynamic light of the game's, drawn with a light definition the map has (`shield_glow.c`). Up to 8 units near the camera. Graphics > Dynamic Lighting sets it. In a network game, the host's `network.shield_effects` decides, unless it is `players` (each player's own) or the game is co-op (always each player's own). |
+| `display.shield_glow_intensity` | `default` | `HALO_SHIELD_GLOW_INTENSITY` | The shield glow's reach and brightness: `default`, or `light_show` (three times as far, and at full strength from a third of the flare: a light is no brighter than full). The units glowing are those near any local player's camera, so each of a split screen's views has the same. Graphics > Dynamic Lighting sets it. In a network game, the host's `network.shield_effects` decides, unless it is `players` (each player's own) or the game is co-op (always each player's own). |
 | `display.overshield_effect` | `false` | `HALO_OVERSHIELD_EFFECT` | `true`: the overshield's flare rises up the body from the feet as it charges, with a soft edge (2 seconds, the charge's time from a full shield; 3 from a shield that was down; 2 from any other), then stays lit, whole, for as long as the overshield lasts, its energy moving at 30% of its speed, green above 200% shield and reddish-pink through 200%, at the shader's authored brightness, whatever shield color its player chose; the shield's own flares are not drawn over it, and its glow (`display.shield_glow`) rises and stays with it. With `display.viewmodel_shield` it comes up on the first-person arms as the rise reaches them. On a cloaked player it is as faint as the active camouflage is strong, as its glow is: lit whole, it showed a cloaked player's sniper rifle or rocket launcher where the weapon reached past the body. A hit on it plays what the projectile plays on an Elite's shield (its sound, sparks and light), when the map has that effect and it only shows and sounds. `false`: the overshield as the stock game draws it. Only this machine's drawing and sounds change (`overshield_effect.c`; the rise is a fade in the vertex shader, `d3d8_gl_set_height_fade`). Video Setup's Extra Effects screen sets it. In a network game, the host's `network.shield_effects` decides, unless it is `players` (each player's own) or the game is co-op (always each player's own). |
 | `display.model_detail` | `"stock"` | `HALO_MODEL_DETAIL` | Which level of detail (of up to five) each model is drawn at. The game measures a model by its size in the lines of its 480-line screen, at any resolution, so at 1440 lines a model three times larger than the levels were made for is drawn as the Xbox drew it. `"stock"`: as on the Xbox. `"native"`: measured in the lines of the display (not supersampling's), so more detail is kept at a distance at high resolutions, and small far models that the Xbox left out are drawn. `"highest"`: measured as `"native"` for which models are drawn, and those drawn at their most detailed level. With either, a part that has no geometry at the level chosen draws its most detailed level below that has some, and a level made for a model's inside (one for a size over 1000 pixels, as the top level of a10's cryotubes) is drawn only while the camera is inside the model. Models whose map gives one level (the trees and rocks of b30) do not change. On Android, which draws 480 lines, `"native"` is `"stock"`. |
+| `display.draw_distance` | `1024` | `HALO_DRAW_DISTANCE` | How far the camera draws, in world units (one is ten feet, so 1024 is about 3.1 km), from 256 to 4096: the camera's far clip distance, which the console's `rasterizer_far_clip_distance` also sets. Nothing past it is drawn (the level, objects, effects), and where no sky is in view the level's portals past it are not followed. It is a distance along the view, not a count of the level's triangles, though a longer one draws more of them. `1024`: as on the Xbox, which cuts off the far side of the largest Custom Edition maps (such as Hugeass and Extinction). Where a map's fog turns opaque nearer, the fog still ends the view there. Put in place as each map loads, before its scripts run, and in the frame it changes; the console's or a map's scripts' `rasterizer_far_clip_distance` lasts until then. Video Setup's GRAPHICS screen sets it (DRAW DISTANCE: Default 1024, Medium 2048, High 4096); another distance in `config.toml` is shown there by its number, as a choice of its own. |
 | `display.reversed_depth` | `true` | `HALO_REVERSED_DEPTH` | Not on Android or in a browser. `true`: the depth buffers hold 32-bit floats, reversed (1 at the near plane, 0 at the far), so that depth is about as precise far away as near. With the Xbox's 24 bits and its near plane of 0.0625 world units, surfaces a few millimetres apart (the light strips on Blood Gulch's base, 0.0016 to 0.013 world units in front of their walls, with no depth bias) are run together past some tens of world units and flicker through each other, which the Xbox's 480 lines hid. The renderer turns the game's depth around (its tests, clears, depth range and polygon offsets), and the vertex programs take the reversed depth from their projection's rows (w's row less z's), not from w - z, which would lose the precision at a distance. A z bias (decals, and lights drawn on a model, such as the Pelican's) keeps the Xbox's 24-bit depth units, added by the vertex programs: a floating-point buffer's polygon offset measures its units by the depth itself, a hundredth of the Xbox's at ten world units, and those lights sank into the hull. With either setting, a z bias's slope term is taken across the game's 480-line pixels, as on the Xbox, not across the display's smaller ones. `false`: 24 bits, as the Xbox's. Read at start. |
-| `display.hdr` | `false` | `HALO_HDR` | `true`: the back buffer that the 3D view is drawn into holds half floats (`GL_RGBA16F`) in place of 8 bits a channel, so that the light the game adds up (blended lights, glows, fog, particles) is kept past white in place of being clipped. Before the HUD and the menus, a tone mapping pass brings it back into the display's range (`display.hdr_tone_mapping`). The HUD and the menus do not change. On Android, only with a GPU that draws into half floats (OpenGL ES 3.2, `GL_EXT_color_buffer_half_float` or `GL_EXT_color_buffer_float`); otherwise off, with a line in the log. A change applies from the next frame. Video Setup's GRAPHICS screen sets it (HDR) and `display.hdr_output` (HDR DISPLAY). Refer to "HDR" in "What operates". |
+| `display.bloom` | `"off"` | `HALO_BLOOM` | Graphics > Dynamic Lighting offers Off, Default, Strong and Stronger. Strong adds 25% and Stronger adds 50% to the Default glow intensity in SDR and HDR. All three use the same blur and bright-surface protection and work independently of added lights. Older boolean settings still load. |
+| `display.hdr` | `false` | `HALO_HDR` | `true`: the back buffer that the 3D view is drawn into holds half floats (`GL_RGBA16F`) in place of 8 bits a channel, so that the light the game adds up (blended lights, glows, fog, particles) is kept past white in place of being clipped. Before the HUD and the menus, a tone mapping pass brings it back into the display's range (`display.hdr_tone_mapping`). The HUD and the menus do not change. On Android, only with a GPU that draws into half floats (OpenGL ES 3.2, `GL_EXT_color_buffer_half_float` or `GL_EXT_color_buffer_float`); otherwise off, with a line in the log. A change applies from the next frame. Video Setup > Display sets it (HDR) and `display.hdr_output` (HDR DISPLAY). Refer to "HDR" in "What operates". |
 | `display.hdr_exposure` | `1.0` | `HALO_HDR_EXPOSURE` | With `display.hdr`, the light of the 3D view is multiplied by this before the tone mapping, from `0.25` to `4.0`. |
-| `display.hdr_tone_mapping` | `"gt7"` | `HALO_HDR_TONE_MAPPING` | With `display.hdr`, the curve that brings the light into the display's range. `"gt7"`: Polyphony Digital's Gran Turismo 7 tone mapping (`port/third_party/gt7_tone_mapping`, MIT), in Rec.2020 at the light's brightness in nits: each channel along its curve to the display's peak, blended with that curve's brightness at the colour's own hue (ICtCp), whose chroma fades out as the light nears the peak, so that the brightest light goes to white, as on film and as the Xbox's 8 bits clipped it, in place of staying saturated. Without an HDR display, as GT7's SDR (white at 250 nits). Video Setup's Extra Effects screen sets it (TONE CURVE), taking effect from the next frame. `"neutral"`: the picture is as without HDR up to 80% of white, and the light past it rolls off to white in place of being clipped. `"aces"`: the ACES filmic curve (Narkowicz's fit), with more contrast and darker shadows. `"reinhard"`: the extended Reinhard curve on luminance, softer and darker. |
+| `display.hdr_tone_mapping` | `"gt7"` | `HALO_HDR_TONE_MAPPING` | With `display.hdr`, the curve that brings the light into the display's range. `"gt7"`: Polyphony Digital's Gran Turismo 7 tone mapping (`port/third_party/gt7_tone_mapping`, MIT), in Rec.2020 at the light's brightness in nits: each channel along its curve to the display's peak, blended with that curve's brightness at the colour's own hue (ICtCp), whose chroma fades out as the light nears the peak, so that the brightest light goes to white, as on film and as the Xbox's 8 bits clipped it, in place of staying saturated. Without an HDR display, as GT7's SDR (white at 250 nits). Video Setup > Display sets it (TONE CURVE), taking effect from the next frame. `"neutral"`: the picture is as without HDR up to 80% of white, and the light past it rolls off to white in place of being clipped. `"aces"`: the ACES filmic curve (Narkowicz's fit), with more contrast and darker shadows. `"reinhard"`: the extended Reinhard curve on luminance, softer and darker. |
 | `display.hdr_output` | `false` | `HALO_HDR_OUTPUT` | Not on Android or in a browser. With `display.hdr`, `true`: the window asks for floating-point pixels (scRGB). On a display that has HDR on (on Windows, "Use HDR"), the tone mapping then goes up to the display's headroom over SDR white, and the light past white is shown brighter than white. Without an HDR display the picture is as with `false`; if the driver has no such window, the game makes an 8-bit one. `display.hdr_paper_white` and `display.hdr_peak_brightness` set how bright white and the brightest light are. Read at start. With NVIDIA's driver on Windows, the NVIDIA Control Panel's "Vulkan/OpenGL present method" must be "Prefer layered on DXGI Swapchain": otherwise a fullscreen or borderless window turns black, then oversaturated. Experimental. |
-| `display.hdr_paper_white` | `0` | `HALO_HDR_PAPER_WHITE` | Not on Android or in a browser. With `display.hdr_output` on an HDR display, how bright white is in nits, 80 to 1000: the HUD, the menus and the 3D view's white (scRGB's 1.0 is 80 nits). `203` is HDR television's reference white for SDR content (ITU-R BT.2408). `0`: Windows' "SDR content brightness", as SDL reports it. Video Setup's GRAPHICS screen sets it (PAPER WHITE), and its HDR CALIBRATION screen by eye, beside a grey scale ("HDR" in "What operates"). |
-| `display.hdr_peak_brightness` | `0` | `HALO_HDR_PEAK_BRIGHTNESS` | Not on Android or in a browser. With `display.hdr_output` on an HDR display, the brightest the display shows in nits, 250 to 10000, which `display.hdr_tone_mapping` fits the brightest light to. `0`: what Windows reports, which its HDR Calibration app sets. Video Setup's GRAPHICS screen sets it (PEAK BRIGHTNESS), and its HDR CALIBRATION screen by eye: raised until a ring at 10000 nits disappears into a square at the value ("HDR" in "What operates"). |
+| `display.hdr_paper_white` | `0` | `HALO_HDR_PAPER_WHITE` | Not on Android or in a browser. With `display.hdr_output` on an HDR display, how bright white is in nits, 80 to 1000: the HUD, the menus and the 3D view's white (scRGB's 1.0 is 80 nits). `203` is HDR television's reference white for SDR content (ITU-R BT.2408). `0`: Windows' "SDR content brightness", as SDL reports it. Video Setup > Display sets it (PAPER WHITE), and its HDR CALIBRATION screen by eye, beside a grey scale ("HDR" in "What operates"). |
+| `display.hdr_peak_brightness` | `0` | `HALO_HDR_PEAK_BRIGHTNESS` | Not on Android or in a browser. With `display.hdr_output` on an HDR display, the brightest the display shows in nits, 250 to 10000, which `display.hdr_tone_mapping` fits the brightest light to. `0`: what Windows reports, which its HDR Calibration app sets. Video Setup > Display sets it (PEAK BRIGHTNESS), and its HDR CALIBRATION screen by eye: raised until a ring at 10000 nits disappears into a square at the value ("HDR" in "What operates"). |
 | `audio.enabled` | `true` | `HALO_NO_AUDIO=1` sets `false` | `false`: no audio device. The sound continues without output. |
 | `audio.volume` | `1.0` | `HALO_VOLUME` | The master volume. |
 | `audio.music_volume` | `1.0` | `HALO_MUSIC_VOLUME` | The music's volume, of the master volume. |
 | `audio.effects_volume` | `1.0` | `HALO_EFFECTS_VOLUME` | The volume of the other sounds (effects and speech), of the master volume. |
+| `audio.talking_timer` | `false` | `HALO_TALKING_TIMER` | Call the game clock aloud in multiplayer: the seconds left in each minute, a countdown from 10, and each minute as it turns, up to 30 minutes. |
+| `audio.timer_volume` | `0.8` | `HALO_TIMER_VOLUME` | The volume of the talking timer's voice, of the master volume. `0.8` plays its clips at their recorded level; `1.0` is 25% louder. |
 | `audio.buffer_frames` | `512` | `HALO_AUDIO_BUFFER_FRAMES` | The audio device's buffer, in sample frames at 48 kHz, from `64` to `8192`. Larger rides out stalls that would cut the sound out; smaller has less delay (512 is 11 ms, 2048 is 43 ms). On PipeWire (especially over Bluetooth or HDMI), increasing this to `1024` (or running `pw-metadata -n settings 0 clock.force-quantum 1024`) resolves audio crackling and XRUNs. Not on Android or the web. |
 | `audio.channels` | `"stereo"` | `HALO_AUDIO_CHANNELS` | `"stereo"`, or `"5.1"` for surround sound as with Dolby Digital on the Xbox. `"auto"`: 5.1 if the sound device has 6 or more channels. Linux and Windows only. |
 | `audio.hrtf` | `true` | `HALO_HRTF` | Measured Xbox directional filtering and ear delays for mono 3D voices on stereo headphones, speakers and 5.1. Enabled on every platform. `false` crossfades to panning; authored 2D music/UI remain dry in both modes. |
@@ -565,6 +613,9 @@ the setting for one start of the game. It has priority over the file.
 | `input.playstation_kernel_driver` | `false` | `HALO_PLAYSTATION_KERNEL_DRIVER` | Linux: `true` drives a PlayStation controller (DualSense, DualShock 4) through the kernel's driver of it (`hid-playstation` since Linux 5.12, `hid-sony`): its buttons, sticks, triggers and rumble, with no setup, but not its lightbar. `false`: SDL's own driver, which needs access to the controller's `/dev/hidraw` device, as Steam's udev rules give it (`steam-devices`, or Steam installed). Read at start-up. |
 | `input.left_stick_dead_zone` | `-1` | `HALO_LEFT_STICK_DEAD_ZONE` | How far the controller's left stick moves before it moves the player, in percent of its travel (`0` to `50`). Lower for finer control, higher for a worn stick that drifts. `-1`: the game's own (9000 of 32767, about 27%). On Android, the touch controls' stick too. Settings > Gamepads > Stick Dead Zones sets it. |
 | `input.right_stick_dead_zone` | `-1` | `HALO_RIGHT_STICK_DEAD_ZONE` | The same for the right stick, which turns the view. |
+| `input.adaptive_triggers` | `false` | `HALO_ADAPTIVE_TRIGGERS` | Gamepads > Button Appearance, with a DualSense connected. `true`: a PS5 DualSense's (or DualSense Edge's) triggers feel like the weapon: the physical trigger mapped to fire (R2 by default) has a hold and a click for each kind of weapon (the pistol, the shotgun, the assault rifle, the sniper rifle, the plasma weapons), a kick at each shot, and is free while you reload or switch; it clicks dry when the weapon is empty and locks while a plasma weapon is overheated. The grenade trigger (L2 by default) is light while you zoom and a hair trigger while you have grenades. A trigger mapped to zoom has resistance while zoomed. Only L2/R2 have actuators; other actions leave them free, and firing on another button produces no trigger kick. Pause, menus, death and map/checkpoint changes clear feedback history. Other controllers are never touched. SDL's own driver sends the effects; with `input.playstation_kernel_driver` on Linux they are written to the controller's `/dev/hidraw` device, which needs the same access as SDL's driver (Steam's udev rules), and `debug.txt` says if it is not there. The triggers are let go at exit and when the setting is turned off; after a crash they stay set until the controller reconnects. |
+| `input.trigger_strength` | `"normal"` | `HALO_TRIGGER_STRENGTH` | Gamepads > Button Appearance, with a DualSense connected. When Adaptive Triggers is on, `"light"` gives both triggers a hair trigger with a small tick early in the pull. `"normal"` uses the standard effects. `"strong"` makes holds, clicks, kicks and buzzes firmer. |
+| `input.lightbar` | `"off"` | `HALO_LIGHTBAR` | Gamepads > Button Appearance, with a DualSense connected. `"player_color"`: a DualSense's lightbar is your color (your team's in a team game, your armor's otherwise) and its player lights show your split-screen player number. `"off"`: they are left alone; turned off or leaving a player context, the hidraw backend restores blue and clears player lights; SDL restores the original player index and its default lightbar color. SDL cannot recover another application's custom color. |
 | `input.invert_mouse` | `false` | `HALO_MOUSE_INVERT=1` sets `true` | `true`: the vertical mouse aim is inverted. |
 | `input.mouse_aim_assist` | `false` | `HALO_MOUSE_AIM_ASSIST` | `true`: the magnetism of the controller also operates for the mouse. `false`: when the mouse moved after the right stick, the view is not slowed or dragged by a target. The autoaim of the bullets operates in both cases. |
 | `controls.<action>` | (the table in "Controls") | `HALO_KEY_<ACTION>` | The keys and mouse buttons of an action, up to two, separated by a comma: `move_forward`, `move_backward`, `strafe_left`, `strafe_right`, `jump`, `crouch`, `fire`, `throw_grenade`, `melee`, `reload`, `zoom`, `switch_weapon`, `switch_grenade`, `action`, `flashlight`, `scoreboard`, `pause`, `screenshot`, `push_to_talk`, `chat`, `team_chat`, `vote_yes`, `vote_no`. Keys by their names on a US keyboard (`"W"`, `"Space"`, `"Left Ctrl"`, `"F1"`): a key is the one in that place on any keyboard, which Controls Setup shows by its own label (the US name on Android). Buttons: `"Mouse Left"`, `"Mouse Right"`, `"Mouse Middle"`, `"Mouse 4"`, `"Mouse 5"`, `"Wheel"` (either way), `"Wheel Up"`, `"Wheel Down"`. |
@@ -581,7 +632,7 @@ the setting for one start of the game. It has priority over the file.
 | `bots.teams` | `"even"` | `HALO_BOT_TEAMS` | In a team game: `"even"` puts the bots on both teams, evening them with the players; `"against"` puts them all on the team the players are not on. |
 | `paths.data` | `""` | `HALO_DATA_ROOT` | The data root. Refer to "Start the game". |
 | `paths.saves` | `""` | `HALO_SAVE_ROOT` | The save root. Refer to "Files and folders". |
-| `paths.logs` | `""` | `HALO_LOG_ROOT` | The folder of `debug.txt`, `bans.txt` and `cheaters.txt`. Empty: the data root. With it, the data root can be read-only (a dedicated server's maps mounted so). |
+| `paths.logs` | `""` | `HALO_LOG_ROOT` | The folder of `debug.txt`, `bans.txt`, `cheaters.txt` and `ops.txt`. Empty: the data root. With it, the data root can be read-only (a dedicated server's maps mounted so). |
 | `paths.custom_maps` | `""` | `HALO_CUSTOM_MAPS_ROOT` | The `custom_maps` folder (Custom Edition maps, with their `bitmaps.map`, `sounds.map` and `loc.map`). Empty: the one in the data root. |
 | `game.mcc_campaigns` | `true` | `HALO_MCC_CAMPAIGNS` | Use explicit MCC campaign metadata for discovery, mission titles, authored ordering and progression. In co-op only the host chooses the next mission. Reopen the map list after changing this. |
 | `game.mcc_collections` | `true` | `HALO_MCC_COLLECTIONS` | Group MCC packages by the bundled Workshop collection list, including imported packages identified by a sidecar. Reopen the map list after changing this. |
@@ -594,7 +645,7 @@ the setting for one start of the game. It has priority over the file.
 | `network.tunnel_port` | `0` | `HALO_NET_TUNNEL_PORT` | The UDP port for internet play. `0`: the game selects a port. Refer to "Internet play". |
 | `network.ipv6` | `true` | `HALO_NET_IPV6` | `true`: internet play also connects over IPv6 when the computer has a global IPv6 address. `false`: IPv4 only. Refer to "Internet play", "Connection". |
 | `network.allow_upnp` | `true` | `HALO_NET_ALLOW_UPNP` | `true`: internet play can ask the router to forward its port (UPnP). `false`: the game does not ask. Refer to "Internet play". |
-| `network.advertise_version` | `0` | `HALO_NET_ADVERTISE_VERSION` | When you host: the network version your game says it is of. `0`: this build's. Builds from before this setting join only a host of their own version: an older version this build plays with (`43`) lets that version's players join, and turns away those of this version. This build and later ones join either. On an MCC map the game says `44` at least. |
+| `network.advertise_version` | `0` | `HALO_NET_ADVERTISE_VERSION` | Version shown in the browser. `0` advertises `44` by default, or choose `43` through `46`. MCC maps require at least `44` and enemy vehicle entry at least `45`. Version 46 clients negotiate lobby features with version 46 hosts even when the browser shows an older version. |
 | `network.public_lobby` | `true` | `HALO_NET_PUBLIC_LOBBY` | `true`: the server browser. Public games are listed, and Join Game > Server Browser shows them. `false`: no games are listed or shown. Refer to "Server browser". |
 | `network.host_public` | `true` | `HALO_NET_HOST_PUBLIC` | `true`: a new game of Create Game > Internet starts as PUBLIC. `false`: it starts as PRIVATE. LISTING in Server Setup changes it for each game. Refer to "Server browser". |
 | `network.coop_friendly_fire` | `"on"` | `HALO_NET_COOP_FRIENDLY_FIRE` | Whether the players of an online co-op game hurt each other: `"off"`, `"on"`, `"shields_only"` or `"explosives_only"`. FRIENDLY FIRE in co-op's Server Setup > Co-op Options writes its choice here. Their AI allies they hurt as `network.coop_ally_friendly_fire` says. |
@@ -618,7 +669,7 @@ the setting for one start of the game. It has priority over the file.
 | `network.one_team_ends_game` | `true` | `HALO_NET_ONE_TEAM_ENDS_GAME` | When you host: `true`, a team game ends as soon as only one team's players are in it, as the Xbox game's does: a game that starts before the other team's players have loaded (they are downloading the map, say), or that the other team's players leave. `false`: it goes on to its score or time limit. A team whose players are all out of lives still ends it. Only in config.toml, not in the menus. A dedicated server goes by `server.one_team_ends_game` instead. |
 | `network.votekick_minutes` | `5` | `HALO_NET_VOTEKICK_MINUTES` | When you host: the minutes that a player must play on the server before the player can start a vote to kick (`0` to `60`). To vote, a player must play for 2 minutes, or for this time if it is less. |
 | `network.votekick_ban_minutes` | `30` | `HALO_NET_VOTEKICK_BAN_MINUTES` | When you host: the minutes that a player who is kicked by a vote cannot join again (`1` to `1440`). |
-| `network.shield_effects` | `stock` | `HALO_NET_SHIELD_EFFECTS` | Host: the shield effects every player of a network game sees, whatever their own settings, so that none sees what another does not: `stock`, `glow` (`display.shield_glow`), `light_show` (its Light Show intensity), `overshield` (`display.overshield_effect`), `glow_overshield` or `light_show_overshield`; or `players`, not synced: each player sees their own settings' (PLAYERS' OWN). Sent to each client when it is ready and when it changes (`network_shield_effects.c`); a client draws stock until it has it. An online co-op game is always each player's own, whatever the host chose: the players play together. SHIELD EFFECTS in Server Setup > Player Options writes its choice here. |
+| `network.shield_effects` | `stock` | `HALO_NET_SHIELD_EFFECTS` | Host: the shield effects every player of a network game sees, whatever their own settings, so that none sees what another does not: `stock`, `glow` (`display.shield_glow`), `light_show` (its Light Show intensity), `overshield` (`display.overshield_effect`), `glow_overshield` or `light_show_overshield`; or `players`, not synced: each player sees their own settings' (PLAYERS' OWN). Sent to each client when it is ready and when it changes (`network_host_policy.c`); a client draws stock until it has it. An online co-op game is always each player's own, whatever the host chose: the players play together. SHIELD EFFECTS in Server Setup > Player Options writes its choice here. |
 | `network.fire_origins` | `true` | `HALO_NET_FIRE_ORIGINS` | Host: whether a client's reported hit that the shooter's camera had no line of sight to may still count from where the client says its player's shots leave, when that is not the camera (distributed message 93: a VR build's weapon hand, which may be past a corner the camera is behind). The hand must be within 0.4 world units of the camera, no more than 0.05 behind the eye along the line to the target, 0.2 to its side and 0.1 above it, with the line from the eye to it clear; the host logs how many hits counted only that way. `false`: from the camera and vehicles' guns only (`network_damage.c`). |
 | `network.vehicle_riding` | `false` | `HALO_NET_VEHICLE_RIDING` | Host: with `true`, a player standing on a moving vehicle is carried by it, turns with it, lands back on it after a jump and keeps its motion when stepping or jumping off; the vehicle it stands on does not hurt it. The base setting (co-op's options in Server Setup write it). In multiplayer (online, system link, split screen) the gametype's VEHICLE RIDING rule under Vehicle Options, saved with the gametype, overrides it; a gametype without the rule is off, whatever this setting says (stock gametypes and older saved ones have none). A co-op rotation entry's `riding` rule overrides it for that entry. Changes count from the next map; clients use the host's decision, including when joining mid-map, and its `debug.riding_` values. Film playback and the editor never ride. Saved games of builds before this setting are not offered or loaded. No row in the Settings menu. A map can choose for itself, winning over the base setting, the gametype and the dedicated override until the next map: with `(global boolean vehicle_riding true)` (or `false`; its value at the map's start counts, a later `set` does not), or with `(vehicle_riding true)` or `(vehicle_riding false)` in a startup script, which counts only on the map's first tick and wins over the global. The old `game.vehicle_riding` name is not read. |
 | `network.block_mouse_aim_assist` | `false` | `HALO_NET_BLOCK_MOUSE_AIM_ASSIST` | Host: Player Options > Aim Assist, Allowed or Block M+KB. Block overrides optional mouse magnetism while mouse/keyboard aims, including on the host, without changing the saved preference. Controllers and touch retain their existing behavior; bullet autoaim is unchanged. |
@@ -627,21 +678,23 @@ the setting for one start of the game. It has priority over the file.
 | `network.map_seed` | `true` | `HALO_NET_MAP_SEED` | When you play in the game of another machine: help send its map to players who join without it. HELP SEND MAPS in Settings > Network Setup > Map Sharing. |
 | `network.map_seed_upload` | `256` | `HALO_NET_MAP_SEED_UPLOAD` | When you play in the game of another machine: the most kilobytes per second that the game sends of maps to other players (`16` to `10240`, 10 MB/s). UPLOAD LIMIT in Settings > Network Setup > Map Sharing. |
 | `network.map_download` | `true` | `HALO_NET_MAP_DOWNLOAD` | DOWNLOAD MAPS in Settings > Network Setup > Map Sharing. CE downloads from players as before; MCC permits a host offer and asks before transferring files. Off: CE leaves a missing-map game; MCC offers manual/Workshop installation and cancellation. |
+| `network.map_share_compress` | `true` | `HALO_NET_MAP_SHARE_COMPRESS` | COMPRESS TRANSFERS in Settings > Network Setup > Map Sharing. Compress shared map transfers with zlib when both peers support it; falls back automatically to uncompressed transfers for older builds or incompressible blocks. Files on disk stay unchanged. Changing this setting takes effect on the next CE connection or MCC package transfer. |
 | `network.coop_public` | `false` | `HALO_NET_COOP_PUBLIC` | `true`: an online co-op game (Create Game > Internet, a SINGLEPLAYER map) starts as PUBLIC. `false`: it starts as PRIVATE. LISTING in co-op's Server Setup writes its choice here. Refer to "Server browser". |
 | `network.coop_team_wipe` | `"auto"` | `HALO_NET_COOP_TEAM_WIPE` | TEAM WIPE in Server Setup > Co-op Options: `"auto"` reverts the checkpoint in a PRIVATE game and only respawns the team in a PUBLIC game (a dedicated server's: `server.public` with internet play). `"revert"` or `"respawn"` overrides visibility; a password does not make a PUBLIC game private. Changed players/machine assignments fall back to position-only respawn with a host diagnostic. A missing checkpoint also uses position-only respawn. Scripted mission failures keep their existing revert behavior. |
 | `network.brokers_file` | `"brokers.txt"` | `HALO_NET_BROKERS_FILE` | The file of the public MQTT brokers that let the machines of an invite find each other, and that carry the listings of the server browser: next to `config.toml`, unless a full path. One `host:port` on each line, up to 4; `#` starts a comment. |
 | `network.stun_servers` | Google and Cloudflare | `HALO_NET_STUN` | The public STUN servers (`host:port`, with commas between them) that give the internet address of a machine. |
 | `network.client_timeout_seconds` | `15` | `HALO_NET_CLIENT_TIMEOUT_SECONDS` | Hosting: the seconds the host waits for a machine it hears nothing from before it drops it (5 to 300; the stock game waits 15). The same seconds are how long each machine's reliable stream waits for its peer to read before it gives up, and how long a host in a game waits for its own network to come back (an address renewed, a wifi drop) before it ends the game; each machine reads its own setting. A longer wait keeps players whose connection stalls (a browser tab in the background), but a machine that is really gone leaves its players frozen for longer. |
 | `network.public_address` | `""` | `HALO_NET_PUBLIC_ADDRESS` | Hosting: the internet address the joiners reach this machine at, `host[:port]` (the port forwarded to `network.tunnel_port`), for a server behind a NAT with one forwarded port. It is offered first, and its name is looked up again every 5 minutes. Empty: what STUN and UPnP find. |
-| `network.listings` | `"both"` | `HALO_NET_LISTINGS` | What the server browser lists. `"both"`: the dedicated servers of the master servers first, then the games players host (from the brokers). `"masters"`: the master servers' only. `"brokers"`: the brokers' only. Refer to "Server browser". |
+| `network.listings` | `"both"` | `HALO_NET_LISTINGS` | What the server browser lists. `"both"`: games from master servers and brokers. `"masters"`: the master servers' only. `"brokers"`: the brokers' only. Refer to "Server browser". |
 | `network.link_share` | `"when_needed"` | `HALO_NET_LINK_SHARE` | When the game shows a server the Discord account linked to it (Settings > Network Setup > Discord Account): `"when_needed"` (a server that asks, to let you in from a VPN), `"always"` or `"never"`. Refer to "Discord account". |
 | `network.masters_file` | `"masters.txt"` | `HALO_NET_MASTERS_FILE` | The file of the master servers the server browser asks for dedicated servers, next to `config.toml` unless a full path: on each line an `https://` URL and the master's key (`ed25519:<hex>`), 4 at most. A file that names none (missing, or comments alone, as the release's) leaves the official masters, built in (`https://master.opencommunityedition.com`, `https://ocemaster.halobase.net` and `https://masterce.unicade.io`). Refer to "Dedicated server". |
-| `network.browser_source` | `"all"` | `HALO_NET_BROWSER_SOURCE` | The server browser's games. `"all"` (ALL GAMES): the dedicated servers first, then the games players host; `"dedicated"`: the dedicated servers of the master servers; `"players"` (P2P GAMES): the games players host. The tab at the top left of the server browser changes it. |
+| `network.browser_source` | `"all"` | `HALO_NET_BROWSER_SOURCE` | The category below the server list. Choose `"all"`, `"favourites"`, `"bots"`, `"humans"` (no bots), `"dedicated"`, `"players"` (P2P games) or `"coop"`. |
+| `network.browser_favourites` | `""` | `HALO_NET_BROWSER_FAVOURITES` | Favourite server IDs separated by spaces. The browser updates this when you toggle a star. |
 | `network.browser_show_empty`, `network.browser_show_full` | `true` | `HALO_NET_BROWSER_SHOW_EMPTY`, `HALO_NET_BROWSER_SHOW_FULL` | `false`: the server browser does not list the games with no player, the full games. The server browser's Filters screen sets them. |
 | `network.browser_maps` | `"yes"` | `HALO_NET_BROWSER_MAPS` | `"yes"`: the server browser lists the games on maps this computer does not have. `"no"`: it does not. `"downloadable"`: only those of a Custom Edition map that the host shares. |
 | `network.browser_gametype` | `"any"` | `HALO_NET_BROWSER_GAMETYPE` | The server browser lists the games of one kind only: `"any"`, `"ctf"`, `"slayer"`, `"oddball"`, `"king"` or `"race"` (the Filters screen). |
-| `network.browser_sort` | `"players"` | `HALO_NET_BROWSER_SORT` | The server browser's order. `"players"`: the games with the most players first. `"dedicated"`: dedicated servers first, then by players. `"name"`, `"map"`, `"type"` or `"locked"` (games with a password first). `"servers"`, the name `"dedicated"` had while it was the default, reads as `"players"`. A `-` before one reverses it (`"-players"`). A column's title sorts by it, and again the other way. |
-| `server.enabled` | `false` | `HALO_SERVER` | `true`: run as a dedicated server, as `halo --server` does. Refer to "Dedicated server". The `server.*` settings are written to `config.toml` only by a dedicated server. |
+| `network.browser_sort` | `"players"` | `HALO_NET_BROWSER_SORT` | The server browser's order. `"players"`: the games with the most players first. `"dedicated"`: dedicated servers first, then by players. `"name"`, `"map"`, `"type"`, `"bots"` (most first), `"ping"` (lowest first) or `"locked"` (games with a password first). `"servers"`, the name `"dedicated"` had while it was the default, reads as `"players"`. A `-` before one reverses it (`"-players"`). A column's title sorts by it, and again the other way. |
+| `server.enabled` | `false` | `HALO_SERVER` | `true`: run as a dedicated server, as `opence --server` does. Refer to "Dedicated server". The `server.*` settings are written to `config.toml` only by a dedicated server. |
 | `server.name` | `"OpenCE Server"` | `HALO_SERVER_NAME` | The game's name in the lobby and the server browser: 15 characters of printable ASCII. |
 | `server.max_players` | `16` | `HALO_SERVER_MAX_PLAYERS` | The most players (2 to 127). |
 | `server.min_players` | `1` | `HALO_SERVER_MIN_PLAYERS` | The players in the lobby before it counts down to a game (1 to 16). |
@@ -680,7 +733,7 @@ the setting for one start of the game. It has priority over the file.
 | `server.list_on_brokers` | `false` | `HALO_SERVER_LIST_ON_BROKERS` | `true`: the server is also listed with the games players host (through the brokers), for server browsers without master servers. |
 | `server.master_publish` | `true` | `HALO_SERVER_MASTER_PUBLISH` | `true`: a public server is published to the master servers, signed with the publisher key. |
 | `server.masters_file` | `"masters.txt"` | `HALO_SERVER_MASTERS_FILE` | The master servers the server is published to, next to `config.toml` unless a full path: on each line an `https://` URL and the master's key (`ed25519:<hex>`). None named: the official masters, built in. |
-| `server.publisher_key_file` | `"publisher.key"` | `HALO_SERVER_PUBLISHER_KEY_FILE` | The operator's Ed25519 key for the master servers (`halo --server --keygen` makes it), next to `config.toml` unless a full path. In a container, `HALO_SERVER_PUBLISHER_KEY` can hold the key itself. |
+| `server.publisher_key_file` | `"publisher.key"` | `HALO_SERVER_PUBLISHER_KEY_FILE` | The operator's Ed25519 key for the master servers (`opence --server --keygen` makes it), next to `config.toml` unless a full path. In a container, `HALO_SERVER_PUBLISHER_KEY` can hold the key itself. |
 | `server.instance` | `""` | `HALO_SERVER_INSTANCE` | A short name that tells this server from the operator's other servers on the master servers (letters, digits, `-` and `_`). Empty: made from `server.name`. |
 | `server.region` | `""` | `HALO_SERVER_REGION` | A region the server browser shows (`eu`, `na-east`...): 16 characters. Empty: none. |
 | `server.chat_filter` | `"off"` | `HALO_SERVER_CHAT_FILTER` | The words the server keeps out of its chat and its players' names (streamer mode's list): `"off"`; `"censor"`, a line's words shown as stars; `"block"`, a line with them refused (its sender told why) and a player whose name has them refused at the door. Links are `network.text_chat`'s. |
@@ -698,11 +751,14 @@ the setting for one start of the game. It has priority over the file.
 | `server.coop_bsp_switch` | `"majority"` | `HALO_SERVER_COOP_BSP_SWITCH` | A co-op loading zone: `"majority"`, it switches the level's part once more than half of the living players who are not away stand in zones to it (the others are told how many more must cross); `"anyone"`, the first player in one. A mission script's switch is not held, except one back while players still stand in the volume a script switched it for (NETCODE.md). |
 | `server.coop_bsp_switch_cooldown_seconds` | `15` | `HALO_SERVER_COOP_BSP_SWITCH_COOLDOWN_SECONDS` | The seconds after a loading zone switched the level's part before another may (`0` to `300`). Each switch is told, logged and a `coop_bsp_switch` event. |
 | `server.vehicle_riding_override_gametype` | `false` | `HALO_SERVER_VEHICLE_RIDING_OVERRIDE_GAMETYPE` | `true`: turns the gametype's override off on a dedicated server, so multiplayer uses the base setting, `network.vehicle_riding`; a map's own choice still wins. Counts from the next map. Ignored by a listen host. |
+| `server.enemy_vehicle_entry` | `false` | `HALO_SERVER_ENEMY_VEHICLE_ENTRY` | Allow players to enter empty seats in vehicles occupied by opponents when the dedicated server overrides the gametype. |
+| `server.enemy_vehicle_entry_override_gametype` | `false` | `HALO_SERVER_ENEMY_VEHICLE_ENTRY_OVERRIDE_GAMETYPE` | Use `server.enemy_vehicle_entry` in place of the gametype's ENEMY VEHICLE ENTRY rule in multiplayer. From the next map, enabling it disconnects players without support and requires version 45 with this rule. |
 | `server.map_vote` | `false` | `HALO_SERVER_MAP_VOTE` | `true`: as the lobby opens after a game, the players vote for the next game among `server.map_vote_choices` entries of the rotation at random, on a screen of their lobby; the rotation goes on after the winner. |
-| `server.map_vote_choices` | `4` | `HALO_SERVER_MAP_VOTE_CHOICES` | The entries a map vote offers (`2` to `8`). |
-| `server.map_vote_seconds` | `20` | `HALO_SERVER_MAP_VOTE_SECONDS` | How long a map vote runs (`5` to `120`); it ends sooner once every player has voted. |
+| `server.map_vote_choices` | `4` | `HALO_SERVER_MAP_VOTE_CHOICES` | How many distinct playable entries to offer (`2` to `6`). Skip the last game when enough other entries are available. |
+| `server.map_vote_seconds` | `20` | `HALO_SERVER_MAP_VOTE_SECONDS` | How long a map vote runs (`5` to `120`). It ends sooner once every machine has voted. |
 | `server.master_publish_address` | `false` | `HALO_SERVER_MASTER_PUBLISH_ADDRESS` | `true`: the master servers can give this server's address to players. `false`: only their probe uses it. |
-| `discord.application_id` | the application of the project | `HALO_DISCORD_APPLICATION` | The Discord application for invites. Empty: no Discord. |
+| `discord.application_id` | the application of the project | `HALO_DISCORD_APPLICATION` | The Discord application for invites and what Discord shows you play. Empty: no Discord. |
+| `discord.show_server` | `true` | `HALO_DISCORD_SHOW_SERVER` | `true`: Discord shows the server you play on (the game's name), its players and a hosted game's invite. `false`: only what is played ("Multiplayer", or "Co-op" on a campaign level), with no players and no invite. SHOW SERVER IN DISCORD in Settings > Network Setup (desktop). |
 | `update.auto` | `true` | `HALO_UPDATE_AUTO` | `true`: at start-up, the game looks for a new version. Refer to "Updates". `false`: the game does not look. |
 | `streamer.enabled` | `false` | `HALO_STREAMER_MODE` | `true`: streamer mode hides offensive words, as stars, in the names and text of other players, maps and mods, at the levels below. Refer to "Streamer mode". STREAMER MODE in Settings > Network Setup > Streamer Mode. |
 | `streamer.slurs` | `"mild"` | `HALO_STREAMER_SLURS` | With `streamer.enabled`, the slurs (race, ethnicity, sexuality, gender, disability) hidden: `"off"`, `"severe"`, `"strong"` (strong and severe) or `"mild"` (all). CENSOR SLURS in Settings > Network Setup > Streamer Mode. |
@@ -761,20 +817,23 @@ Steam is asked once a run, without signing in, so the name shows a moment
 after the map is shown, and not at all offline or in the web build (Steam
 does not answer a web page's requests).
 
-All map families use network version 44 (camera mode 32745). Version 43
-(Build 344) plays with 44, except on an MCC
-map: refer to "Versions" in `NETCODE.md` and `network.advertise_version`. MCC content identity, sharing
+All map families use network version 46 (camera mode 32745). Games
+advertise 44 by default, so players on versions 44 and 45 can join.
+For version 43 players, set `network.advertise_version` to 43. MCC maps
+require at least 44 and enemy vehicle entry at least 45. See
+[Versions](NETCODE.md#versions). MCC content identity, sharing
 consent and load-progress checks remain separate from the existing Xbox/CE paths;
 see [the network agreement](NETCODE.md#opence-network-agreement).
 
 ## Updates
 
-The builds from GitHub Actions (refer to the main [README](../../README.md#download))
+The releases from GitHub Actions (refer to the main [README](../../README.md#getting-started))
 can update themselves. At start-up, the game asks GitHub for the latest
 release. The game does not wait for the answer. If the latest release is not
 newer, the game does nothing.
 
-If the latest release is newer, the game asks: "Do you want to update?"
+If the latest release is newer, the game shows the available and installed
+versions and asks whether to update. Older releases may show a build number.
 
 - Select "Yes" to update. The game downloads the release for this platform,
   replaces its files and starts the new version. The old files get the
@@ -797,6 +856,25 @@ let the game write to it.
 
 Builds that you make yourself have no build number. They do not look for
 updates.
+
+## NVIDIA threading
+
+On Windows and Linux, OpenCE requests NVIDIA OpenGL threaded optimisation
+at startup. This can reduce stalls. To leave the decision to your driver,
+set `nvidia_threading = "auto"` under `[display]` in `config.toml` and restart
+the game. Set it to `"on"` to request threading again. An upgrade keeps an
+existing choice. `HALO_NVIDIA_THREADING` overrides the file for one launch.
+
+On Windows, OpenCE sets Threaded optimisation for `OpenCE.exe` in a temporary
+NVIDIA profile. It removes that profile after graphics start and checks
+for interrupted startup on the next launch. It leaves global settings and
+existing application profiles alone. If you already have a profile for
+`OpenCE.exe`, use **NVIDIA Control Panel → Manage 3D settings → Program
+Settings** to change Threaded optimisation for that profile. The same
+profile can apply to copies of `OpenCE.exe` in different folders.
+
+On Linux, OpenCE sets `__GL_THREADED_OPTIMIZATIONS=1` during graphics
+startup only. A value supplied by your launcher takes precedence.
 
 ## Frame rate
 
@@ -874,11 +952,12 @@ half a second.
 
 ## Field of view
 
-Video Setup's FOV AND VIEWMODELS screen sets the field of view of the
+Video Setup's FOV AND VIEW screen sets the field of view of the
 first-person view (`display.fov`) and of the weapon and hands
-(`display.viewmodel_fov`), from 80 to 150 degrees in steps of 5, and can
-hide the weapon (`display.viewmodel_visible`). DEFAULT, the setting's `0`,
-keeps the stock view. `config.toml` takes any angle from 20 to 150.
+(`display.viewmodel_fov`), from 80 to 150 degrees in steps of 5. It sets
+the reticle's size too (`display.reticle_scale`) and can hide the weapon
+(`display.viewmodel_visible`). DEFAULT, the setting's `0`, keeps the stock
+view. `config.toml` takes any angle from 20 to 150.
 
 - An angle is across the screen at 16:9. Another shape keeps the same
   angle up and down, as the stock view does.
@@ -887,8 +966,12 @@ keeps the stock view. `config.toml` takes any angle from 20 to 150.
 - A scope's zoom levels keep their stock view: the extra width fades out as
   the zoom comes in. A view narrower than the stock one narrows the zoom
   too.
-- The reticles scale with the view, so that they stay on the aim. The
-  scopes' pictures keep their place.
+- By default the reticles scale with the view, so that they stay on the
+  aim. The scopes' pictures keep their place.
+- RETICLE (`display.reticle_scale`) sizes the reticle itself instead: 50%
+  to 200% of the stock reticle in the menu, 25% to 400% in `config.toml`,
+  the same at any field of view, a vehicle's too. The scopes' pictures keep
+  their place in either mode.
 - By default the weapon keeps its stock view when the world is wider:
   arms and a gun right against the camera stretch at a wide angle.
 
@@ -946,6 +1029,18 @@ results, and all the ports:
 - Use the math functions of musl (`port/include/halo_math.h`,
   `port/third_party/musl-math`), not the math functions of the system.
 
+### Connect by IP
+
+In **Multiplayer > Join Game > LAN**, select **Connect by IP**, enter the
+host's IPv4 address, and select **Connect**. Use this when the game does
+not appear in the LAN list, for example over a routed VPN such as
+WireGuard. The host must be reachable on UDP and TCP port 5150. This
+option is available on native builds, not in the browser.
+
+If the match is already under way, its preview opens first. On each extra
+controller, press **Start** and choose a profile, then select **Join Game**
+to enter the match together.
+
 ### Play on one computer
 
 More than one copy of the game can play on one computer. Each copy must
@@ -955,9 +1050,9 @@ broadcasts. Thus each copy must send its broadcasts to the other copies.
 For a host and two clients, enter these commands in three terminals:
 
 ```sh
-HALO_NET_ADDRESS=127.0.0.200 HALO_NET_BROADCAST=127.0.0.201,127.0.0.202 build/linux/halo
-HALO_NET_ADDRESS=127.0.0.201 HALO_NET_BROADCAST=127.0.0.200 build/linux/halo
-HALO_NET_ADDRESS=127.0.0.202 HALO_NET_BROADCAST=127.0.0.200 build/linux/halo
+HALO_NET_ADDRESS=127.0.0.200 HALO_NET_BROADCAST=127.0.0.201,127.0.0.202 build/linux/opence
+HALO_NET_ADDRESS=127.0.0.201 HALO_NET_BROADCAST=127.0.0.200 build/linux/opence
+HALO_NET_ADDRESS=127.0.0.202 HALO_NET_BROADCAST=127.0.0.200 build/linux/opence
 ```
 
 Do not give 127.0.0.1 to a copy. Each copy gets to its own address through
@@ -997,7 +1092,7 @@ To join a game, do one of these steps:
   `%LOCALAPPDATA%`) encrypts the link, so the programs of other users cannot
   read it.
 - Copy the link (or the 64 digits) and go to the game.
-- Enter `halo <link>`.
+- Enter `opence <link>`.
 - Accept a Discord invite. Refer to "Discord".
 
 The game also takes the address of the web build's page with an invite
@@ -1077,10 +1172,45 @@ the touch controls are (Android, and a browser whose touch controls you
 use), the lines go at the top left, the newest highest. In split screen,
 each player's view shows the lines that player hears, and the first player
 types. No line shows, and none can be typed, in a menu, in a cinematic or
-while the HUD is hidden; opening a menu ends the line being typed. A new
-game starts with no lines. A line has 63 characters at most, letters,
-numbers and punctuation but `|` only (ASCII; `|` becomes `?`). `debug.txt`
-gets every line.
+while the HUD is hidden; opening a menu ends the line being typed. In
+network co-op only a menu hides the chat: the players can talk through the
+cinematics (above the letterbox's bars) and while a level's scripts hide
+the HUD; in split screen, the one view a cinematic shows has the line any
+of its players types. The touch controls hide in a cinematic, so their D-pad Up opens
+nothing then; a keyboard's or a controller's does. Joining a network game
+starts with no lines; they stay from a round to its carnage report, the
+lobby and the next round. A line holds up to 63 bytes of UTF-8, or 21
+three-byte Chinese characters. The game leaves `|` and control characters
+out of typed text. `debug.txt` gets every line. Hosts send older players
+ASCII, using short emoticons for common emoji and a question mark for
+other non-ASCII characters. When the host only supports ASCII, the sender
+sees a notice and everyone gets the ASCII version. Commands starting with
+`!` must use ASCII on these hosts.
+
+In a game in progress the host announces when another player finishes
+loading or leaves, including after a disconnect. Players already present
+at the start of a round enter together without join notices. With chat
+hidden, joins are silent and departures use the usual HUD quit message.
+Important host notices, such as the message of the day, still appear in red.
+
+Between rounds the players talk too: at the carnage report, and in the
+game's lobby until the next round starts (the dedicated server's map vote
+and the host's SELECT MAP among its screens). The lines show at the bottom
+left of the screen, below the menus' line and left of their buttons. On
+the player list and map vote, four rows stay visible. Page Up and Page
+Down scroll back and forward through chat. You can also turn the wheel
+over the messages or drag them on a touchscreen. New messages leave your
+place alone until you scroll back to the bottom. Typing takes one row and
+sending or cancelling gives it back. T and Y type a line there, except while
+you type in a menu's text box. Tab changes it between all players and your team, as
+no one rides a vehicle there. At the carnage report a controller's D-pad
+Up opens the on-screen keyboard, and on Android the report's CHAT button
+brings up Android's keyboard (the lines go at the top left while you type);
+in the lobby the D-pad moves through the menus, so it opens nothing.
+`!endgame`, `!yes` and `!no` wait for the next round, and so does a
+dedicated server's `!switch`. A player on an older build sees no lines in
+the lobby, and with an older host pressing T there says "Waiting for host
+chat settings".
 
 Streamer mode (refer to "Streamer mode") hides offensive words in the
 chat's lines and players' names as it does in all the text the game draws:
@@ -1192,14 +1322,27 @@ GAME joins only with the correct password. The invite link of the game joins
 it without the password. The host keeps the password only while the game
 runs.
 
-In the Server Browser, as in Custom Edition's, a click selects a game
-(outlined in yellow), and a click on the selected game, a double click, A,
-Enter or JOIN joins it. The game joins the invite of the game, as for a
-link. When it reaches the host, it opens the lobby. If it cannot reach the
-host in 30 seconds, it marks the game FAILED; when this machine's NAT gives
-each destination its own port and no router forwards
-`network.tunnel_port`, the line below the games says so (turn on UPnP on
-the router, or forward the port: refer to "Connection").
+In the Server Browser, click a game to select it. Click it again, double
+click, press A or Enter, or choose JOIN GAME to join. Once connected,
+the browser asks that host directly for its game details. It also accepts
+the host's usual broadcast reply. If the host or its game details cannot
+be reached within 30 seconds, the browser marks the game FAILED.
+If the browser reports a strict NAT, see "Connection" for how to enable
+UPnP or forward `network.tunnel_port` on the router.
+
+The server browser shows the map format before each map name. Lobbies
+and ballot choices show it in the top left of the thumbnail. Ballots
+with six or more choices also show it on the separate preview.
+XBX means Xbox, CE means Custom Edition and MCC means
+Master Chief Collection. A grey question mark means the format is
+unknown. Older internet listings supply only a name, which maps in
+different formats can share. When you open a lobby, the host sends the
+full level path. If the filename matches the listing, the browser remembers
+the format for that host and map for up to five minutes, even if you don't
+have the map installed. An MCC title that differs from the filename needs
+a matching title in your local catalogue. A format reported by the host
+takes precedence. Seven- and eight-map ballots
+from older hosts still supply only a name.
 
 The PING column shows the round trip to each host in milliseconds. The
 browser times it as a join would reach the host: it makes the tunnel with
@@ -1213,7 +1356,9 @@ REFRESH, shows moving dots, and the line below the games says
 Joining a host whose tunnel is open uses that tunnel. A game with a
 password, whose invite the listing hides, shows no ping, nor does a host
 not reached; a game that is full or starting shows CLOSED. REFRESH also
-asks the hosts for their listings again.
+asks the hosts for their listings again, and removes in 7 seconds the
+games whose host does not answer. It asks the master servers for their
+lists again too, and does not remove a game that one lists.
 
 The gametype column names an OpenCE gametype's kind (SWAT, INFECTION, GUN
 GAME, or HC and the game engine for Hardcore: HC CTF, HC SLAYER), which the
@@ -1221,7 +1366,16 @@ host sends with the game (network version 37), and otherwise the game
 engine's (SLAYER, CTF, KING OF THE HILL). The browser of LAN games, and the
 preview of a game before joining it, name it the same way.
 
-The browser lists two kinds of games: the dedicated servers that the
+LAN and Direct Link use the same list, sorting and filters. Both start on
+ALL GAMES. LAN finds games on the local network and offers CONNECT BY IP
+on native builds. Direct Link shows hosts reached through invites and
+offers PASTE LINK. Both lists distinguish player-hosted games from
+dedicated servers. They show occupied slots with an amber asterisk and
+omit the BOTS and HUMANS ONLY categories because system link does not
+report a separate bot count. Stars in these lists last until you or the
+host restart OpenCE.
+
+The internet browser lists two kinds of games: the dedicated servers that the
 master servers list (`masters.txt`, `network.masters_file`; the official
 masters, `https://master.opencommunityedition.com`,
 `https://ocemaster.halobase.net` and `https://masterce.unicade.io`, built
@@ -1230,45 +1384,55 @@ that players host, which come through the brokers. `network.listings`
 chooses the kinds that the browser asks for: both (the default), only the
 master servers, or only the brokers.
 
-- The top-left tab chooses the games that the list shows: ALL GAMES (at
-  first), DEDICATED or P2P GAMES (left and right, `network.browser_source`).
-  When `network.listings` is `"masters"`, the tab shows DEDICATED only;
-  when it is `"brokers"`, P2P GAMES only.
-  PLAYERS, the sum of the players in the games shown, is in the middle tab.
-- The column titles sort the list (A or Enter on a title, or a click).
-  The titles are: server name, map, game, players, the lock (the games
-  with a password first) and the dedicated icon (dedicated servers first).
-  A second choice of the same title reverses the order, and an arrow on
-  the title shows the direction. The default order is the games with the
-  most players first, then by name, dedicated or not. The browser keeps the
-  order in `network.browser_sort`.
+- Use the arrows below the list to choose ALL GAMES, FAVOURITES, BOTS, HUMANS ONLY,
+  DEDICATED, P2P GAMES or CO-OP. The browser remembers the category in
+  `network.browser_source`. Left and right on a game change pages. The
+  mouse wheel moves the selection through the list.
+- Click the star beside a game or press Tab, Y or Triangle to add or remove
+  a favourite. Favourites that match your filters stay at the top, even
+  when empty. Sorting a column orders favourites and other games separately.
+  Incompatible games still come last. FAVOURITES shows only saved games
+  that are online and match your filters.
+  A master server's listing keeps its ID across restarts if the operator
+  keeps the same publisher key and instance. A game listed only through
+  the brokers gets a new ID each time its host restarts OpenCE.
+- PLAYERS shows the reported player count against capacity. BOTS shows
+  the reported bot count. The BOTS category includes games with bots alone and games with
+  both people and bots. HUMANS ONLY requires a reported zero.
+  SHOW EMPTY SERVERS checks the player count. SHOW FULL SERVERS counts
+  occupied slots, including reported bots.
+- Totals cover all pages matching the category and filters. An amber
+  asterisk beside PLAYERS means at least one listed game did not report
+  a bot count. Those games have an asterisk on their row and count towards
+  PLAYERS. Neither BOTS nor HUMANS ONLY lists them. The BOTS total includes
+  only reported counts. A dash means no game reported a bot count.
+- Both dedicated servers and players hosting a game can report the split.
+  The listing signature identifies the host, but the browser cannot verify
+  how a community host classifies its players. OpenCE's built-in bots
+  play local split-screen Slayer.
+- Choose SERVER NAME, MAP, GAME, PLAYERS, BOTS or PING with A, Enter or a
+  click to sort by that column. Choose it again to reverse the order.
+  The default is most players first. Server IDs break ties, so punctuation
+  in a name gives no advantage. The browser remembers the order in
+  `network.browser_sort`.
 - FILTERS opens the Filters screen of Custom Edition. It has SHOW EMPTY
   SERVERS, SHOW FULL SERVERS, GAME TYPE (ANY or one game engine) and SHOW
   MISSING MAPS (NO, YES, or IF DOWNLOADABLE, for a Custom Edition map that
-  Map Sharing can download when you join). OK writes the
+  Map Sharing can download when you join). A CE listing uses the local
+  file name to look up the picture. An MCC title alone cannot identify
+  a Workshop item, so its listing shows the placeholder and requires
+  SHOW MISSING MAPS set to YES. OK writes the
   `network.browser_*` settings. Settings > Network Setup > SERVER BROWSER
-  writes the same settings, and also shows LISTS, SORT BY (PLAYERS,
-  DEDICATED FIRST, NAME, MAP, GAME TYPE or LOCKED FIRST; an order that a title reversed
-  shows as the same choice) and MASTER SERVERS
-  (the number of master servers that answered the last request of the
-  browser, for example `2 OF 2`). The PING and TEAMPLAY OPTIONS rows of
-  Custom Edition are not on the Filters screen.
-- A dedicated server's row shows the dedicated icon of Custom Edition.
-  Instead of a ping, a dedicated server shows its region (EU, NA-E),
-  because the browser does not ping the servers that the master servers
-  list. The row shows JOINING while a join runs. A game of a network
-  version this build does not play with stays in the list in grey, after
-  the other games, with NEWER or OLDER (a game of an older version it plays
-  with, such as 43, is listed as any other). Its row does not join the game: it shows the message about the
-  version. The server count above the list adds the number of dedicated
-  servers (`SERVERS: 8 (5 dedicated)`) when the list shows all the games on
-  one page. PAGE shows only when the list has more than one page.
-- The two lines below the list describe the selected game. The first line
-  shows its players, map, game and region. The second line shows where the
-  game comes from: "Dedicated server by <publisher>, listed on N master
-  servers" (the operator's name comes from the master server, and only this
-  line shows it), "Hosted by a player (anonymous listing)", "Password
-  required", or, for a game of another version, the update that it needs.
+  writes the same settings. LISTS chooses where to look for games.
+  SORT BY includes the six columns plus DEDICATED FIRST and LOCKED FIRST.
+  MASTER SERVERS shows how many master servers answered the last request.
+- A lock marks a game with a password. A server icon marks other
+  dedicated servers. The PING column shows a region when the listing
+  comes from a master server and there is no measured ping. It shows
+  JOINING during a join. Incompatible games appear last in grey with
+  NEWER or OLDER. Choosing one shows the version message.
+- The strip below the list shows the selected game's map, name, game
+  type, status and whether a player or a dedicated server hosts it.
   During a join, the second line shows the steps of the join, and how many
   seconds it has taken. The steps are: the request to the brokers for the
   host, the answer of the host and the connection attempt (UDP hole
@@ -1286,10 +1450,19 @@ master servers, or only the brokers.
   shows the games from the brokers. An error panel covers the list in two
   cases: internet play is off, or nothing answers (no master server and no
   broker) after 15 seconds. OK, Enter or B closes the panel.
-- In the lobby of a dedicated server, the panel at the right shows the
-  name of the server and "dedicated" on its first line. It shows "Waiting
-  for players" while the server waits for enough players
-  (`server.min_players`) to start its countdown.
+- The game lobby shows the server name and player count above the map.
+  In team games, Red and Blue each have a column of eight players.
+  Press left or right to move between teams. Scroll over a column or
+  use its page arrows to see more players on that team. Switch Team
+  moves your player to the other side. Other games use a single list.
+  A speaker icon marks players who are talking. Campaign games show
+  the difficulty, friendly fire and extra enemies. Workshop maps also
+  credit their publisher.
+- A dedicated server with map voting enabled opens the ballot after the
+  postgame scores. Select a map to vote. You can change your vote until
+  voting ends. Lobby returns to the roster, where Map Vote reopens the
+  ballot while it is running. Dedicated servers offer up to six choices.
+  You can also vote on all seven or eight choices offered by older servers.
 
 How it operates (`src/p2p_lobby.c`):
 
@@ -1503,15 +1676,17 @@ Only machines with the invite can find the game:
 - Players can vote to kick a player. The host turns this on or off with
   VOTE KICK in Server Setup > Teamplay Options (`network.votekick`; in
   co-op, Server Setup > Voice and Voting). Hold the scoreboard key, right-click to
-  show the pointer, and click the name of the player. Then click **Start
-  a vote to kick**. While a vote runs, every player sees its box at the
-  left of the screen: F1 votes yes, F2 no, or with a controller the D-pad's
-  left and right (only while the vote runs: then they do nothing else; the
-  box shows the keys of what you last used). `!yes` and `!no` in the chat do
-  the same. Players can also vote to end the game: say `!endgame` in the
-  chat (`network.vote_end_game`). `votekick <player name>` in the developer console does
-  the same. The host also gets **Kick** and **Ban** in this menu: these do
-  the same as the `kick` and `ban` commands (click **Ban** two times). The
+  show the pointer, and click the player's name. Pick **Start a vote to
+  kick**, then **Kick vote: pick again** to confirm. The developer console's
+  `votekick <player name>` also starts a vote. To vote to end the game,
+  say `!endgame` in the chat (`network.vote_end_game`).
+  For either vote, wait two seconds for the controls to appear on the
+  left of the screen. Press F1 for yes or F2 for no, press left or right
+  on the D-pad, or say `!yes` or `!no` in the chat. Release a held key or
+  direction and press it again to vote. A dedicated server's OPs cannot
+  be voted out and have chat commands of their own (`docs/dedicated_server.md`,
+  "OPs"). The host also gets **Kick** and **Ban** in this menu, which work
+  like the `kick` and `ban` commands. Pick **Ban** twice in a row. The
   host counts the votes, and these rules prevent abuse:
   - The yes votes needed scale with the players: more than half of them up
     to 8 players, then 40% (at least 5) up to 32, then 30% (at least 13),
@@ -1626,8 +1801,21 @@ In the game, each machine has an address in 100.64.0.0/10:
 
 ### Discord
 
-If the Discord desktop client operates, the game of the host shows in
-Discord (through the application of `discord.application_id`). The activity
+If the Discord desktop client operates, Discord shows what you play (through
+the application of `discord.application_id`, with internet play on):
+
+| Where | First line | Second line | Timer |
+| --- | --- | --- | --- |
+| The menus | In Menus | | Since they opened |
+| A lobby | Multiplayer - In Lobby (or Co-op) | The game's name (14 of 128) | Since it opened |
+| A multiplayer game | Team Slayer on Blood Gulch | The game's name (14 of 128) | The time limit's time left, else the game's time |
+| Its scores at the end | Team Slayer on Blood Gulch | Postgame (14 of 128) | Since the game ended |
+| A campaign level | The Silent Cartographer | Campaign - Legendary, or in network co-op the game's name - Legendary (3 of 4) | Since the level started |
+
+A split screen game shows "Split Screen" in place of the game's name ("Co-op"
+on a campaign level). Names show as streamer mode shows them.
+
+While you host an internet game, the activity
 has a private party with the invite as its join secret. The host can send
 the invite with the invite button of Discord. When a person accepts it, that
 person joins the game. If the game does not operate, Discord starts it.
@@ -1662,7 +1850,7 @@ machine's: whoever has it joins as the account. Refer to
 
 ## Dedicated server
 
-`halo --server` (or `server.enabled = true`) runs the game as a host with no
+`opence --server` (or `server.enabled = true`) runs the game as a host with no
 window, sound or player of its own, for a VPS, a container or a game panel.
 It hosts the games of `server.rotation` one after another: the lobby counts
 down when `server.min_players` are in, the game is played, its scores show,
@@ -1673,9 +1861,9 @@ codes, the commands, the HTTP API, the remote console, the events and the
 files.
 
 ```sh
-./halo --server                                  # the settings of config.toml
-HALO_SERVER_ROTATION="bloodgulch:ctf, prisoner:slayer+score=25" ./halo --server
-./halo --server --config /srv/opence/config.toml
+./opence --server                                  # the settings of config.toml
+HALO_SERVER_ROTATION="bloodgulch:ctf, prisoner:slayer+score=25" ./opence --server
+./opence --server --config /srv/opence/config.toml
 ```
 
 The server needs the game data (`maps/`, as for the game); without
@@ -1712,10 +1900,10 @@ lines), and the game's own log to `debug.txt` as the game does
   withdrawn); SIGHUP reads the settings and the rotation again.
 - **Listing.** A public server (`server.public`) with `network.online` is
   published to the master servers of `masters.txt`, signed with the
-  operator's key: `halo --server --keygen` makes `publisher.key` and prints
+  operator's key: `opence --server --keygen` makes `publisher.key` and prints
   the public key, which the operator gives to a master server's Discord
   bot: `/apply` in the master's Discord server (the master's `/apply` page
-  links to it), with `halo --server --sign <nonce>`'s proof of key. Until a
+  links to it), with `opence --server --sign <nonce>`'s proof of key. Until a
   master approves it, the server is not listed
   there (its log says so), but players can join it with its invite link
   and on the LAN. A change the lists show (public or private, the
@@ -1739,7 +1927,7 @@ lines), and the game's own log to `debug.txt` as the game does
   minutes, or, for a release of a new network version, when the game ends
   (a game is ended after `server.update_game_minutes`, 30). An install that
   fails is tried again at the next check.
-- **Probe.** `halo --probe <invite>` prints the state of the invite's game
+- **Probe.** `opence --probe <invite>` prints the state of the invite's game
   (a server's name, map, gametype and players) as one line of JSON, for a
   list site, and exits: the game of the invite's host alone. It never
   starts a server, whatever the settings say, and writes nothing to
@@ -1874,9 +2062,9 @@ differently, then the validator checks their tags and each of their BSPs as
 it checks this build's maps, before the game converts their models, BSP
 geometry and scripts. Put them with `bitmaps.map`, `sounds.map` and
 `loc.map` in `custom_maps`, beside `maps`, or set `paths.custom_edition` to
-a Custom Edition install; the map lists show them as CUSTOM SINGLEPLAYER and
-CUSTOM MULTIPLAYER, played as campaign levels (alone, or as network co-op)
-or as multiplayer maps by their scenario type, and `game.custom_edition =
+a Custom Edition install. In LOAD LEVEL, choose CUSTOM EDITION for campaign
+missions. In SELECT MAP, choose CUSTOM EDITION and then CAMPAIGN for network
+co-op or MULTIPLAYER for multiplayer maps. The setting `game.custom_edition =
 false` refuses them. `map_validate` checks them too, with the resource maps
 beside each map or in `--maps <folder>`. See
 `docs/custom_edition_caches.md`.
@@ -1914,7 +2102,7 @@ saved with their syntax is not taken; the one before it is kept.
 | High-res HUD | The HUD is drawn from high-res assets: redraws at 8x the size of the maps' bitmaps (4x for the largest), in `port/assets/hud`. They cover the meters, counters, panels and their outlines, the motion sensor, reticles, waypoints and scopes, but no bitmap with English text. `tools/hud_assets.py` makes them from the SVG redraws (the weapons' reticles from those of the PC HUD sheet that match the Xbox's exactly, the sniper rifle's 2x and 10x set in Overpass), and the build embeds them in the executable. When the game uploads one of those bitmaps, `src/hud_hires.c` gives the high-res texture in its place, if the bitmap's pixels are those of the English maps: another language's maps keep their own. The game sizes and places the HUD from its tags as before. `display.high_res_hud = false` turns this off. |
 | High-res text | The menus' and HUD's text is drawn with Overpass (`port/assets/fonts`, SIL Open Font License) in place of the maps' bitmap fonts, which are Interstate. `src/text_hires.c` rasterizes each glyph with stb_truetype (`port/third_party/stb`) at the resolution the game draws at, into an atlas that a placeholder bitmap of the game stands for. The game lays the text out from its font tags as before: each font is as tall as its tag's capitals, and narrowed where the tag's letters are narrower than the Xbox maps' (the fonts of a Custom Edition `loc.map`), so that its letters do not run into each other. The menus' titles (the screens' headers and the main menu's items) are pictures of text in the maps, so they are drawn as the high-res HUD is: `tools/title_assets.py` sets each one again in OpenCE, Roger White's public-domain Newtown respaced to match the maps' commercial title typeface (`tools/title_font.py`), at 4x the bitmap's size over its own plate or glow, each letter placed where the map's letter is, in `port/assets/titles`. The postgame carnage report's title is set over a hand-made SVG redraw of its panel (`port/assets/titles/svg`) instead. The A, B, X and Y button icons beside the menus' key labels and in their text ("Press A to Join") are drawn from hand-made SVG redraws at 8x the size of the maps' bitmaps (`port/assets/buttons`, made by `tools/button_assets.py`), in the same sizes and places. `display.high_res_text = false` turns it off. |
 | Anti-aliasing | Off unless `display.anti_aliasing` is set (`src/d3d8_gl.c`, `src/xgpu_post.c`). FXAA (written in the port) and SMAA (`port/third_party/smaa`, MIT licensed, at its HIGH preset, compiled as GLSL) are passes over the 3D view of each window, after the lens flares and before the HUD and the menus (`render/render.c`). Their programs are built when the setting is chosen. Supersampling draws the render targets the size of the screen at two times the resolution in each direction, and the display blit scales them down. Multisampling draws the back buffer and its depth buffer into multisampled renderbuffers, and with them any target that is drawn together with one of them (a mirror's view, in the secondary target with the back buffer's depth buffer), so that the attachments of a framebuffer are all multisampled or none is. A target's pixels are resolved into its texture before something reads the texture (as a texture, or at the display blit). Visibility tests count samples, divided by the samples of a pixel. An alpha-tested surface (foliage, grates) covers the samples of a pixel in proportion to its alpha past the reference (`gl_SampleMask`, not on Android). |
-| HDR | Off unless `display.hdr` is set (`src/d3d8_gl.c`, `src/xgpu_post.c`). The back buffer's texture, and its multisampled renderbuffer, is `GL_RGBA16F` (`GL_HALF_FLOAT` on Android), with the same `GL_DEPTH24_STENCIL8` depth buffer. The game's pixel shaders give colours from 0 to 1, as the NV2A's register combiners did, so the light past white comes from blending, which a floating-point target does not clamp. The tone mapping pass is a pass over the 3D view of each window, before the anti-aliasing (`render/render.c`): it takes each pixel from gamma 2.2 to linear light, multiplies it by `display.hdr_exposure`, applies the curve, and returns to gamma 2.2. It writes the colour only, since the game keeps its own data in the alpha. The display blit becomes a draw that clamps to 1, or, in a floating-point window, gives scRGB (linear light, 1 at the display's SDR white, which SDL reports with the headroom). The settings are read between frames; a change of `display.hdr` makes the back buffer again in the other format. Extra Effects' HDR CALIBRATION, there with a floating-point window on an HDR display, sets the peak and paper white by eye (`game/menu_functions.c`'s "port hdr calibration"): while its screen is drawn, the display takes the values its rows show, and after the display blit a program fills rectangles and rings of the window in scRGB, over its menus. For the peak, a square at the peak shown with a ring in it at 10000 nits, which disappears into the square once the square is as bright as the display goes; for paper white, a grey scale up to white, beside a white square with a ring at the peak. OK writes the values, Cancel goes back to the settings' own. |
+| HDR | Off unless `display.hdr` is set (`src/d3d8_gl.c`, `src/xgpu_post.c`). The back buffer's texture, and its multisampled renderbuffer, is `GL_RGBA16F` (`GL_HALF_FLOAT` on Android), with the same `GL_DEPTH24_STENCIL8` depth buffer. The game's pixel shaders give colours from 0 to 1, as the NV2A's register combiners did, so the light past white comes from blending, which a floating-point target does not clamp. The tone mapping pass is a pass over the 3D view of each window, before the anti-aliasing (`render/render.c`): it takes each pixel from gamma 2.2 to linear light, multiplies it by `display.hdr_exposure`, applies the curve, and returns to gamma 2.2. It writes the colour only, since the game keeps its own data in the alpha. The display blit becomes a draw that clamps to 1, or, in a floating-point window, gives scRGB (linear light, 1 at the display's SDR white, which SDL reports with the headroom). The settings are read between frames; a change of `display.hdr` makes the back buffer again in the other format. Display's HDR CALIBRATION, there with a floating-point window on an HDR display, sets the peak and paper white by eye (`game/menu_functions.c`'s "port hdr calibration"): while its screen is drawn, the display takes the values its rows show, and after the display blit a program fills rectangles and rings of the window in scRGB, over its menus. For the peak, a square at the peak shown with a ring in it at 10000 nits, which disappears into the square once the square is as bright as the display goes; for paper white, a grey scale up to white, beside a white square with a ring at the peak. OK writes the values, Cancel goes back to the settings' own. |
 | Sound | Xbox DirectSound on SDL3 audio (`src/dsound_sdl.c`): PCM and Xbox ADPCM, mixed at 48 kHz in stereo or 5.1, with volume, pitch, mix bins, distance, pan, occlusion and obstruction, and the Doppler effect of the velocities that the game gives the sounds (a Banshee's pitch falls as it passes), optionally including positioned stereo sources (`audio.stereo_doppler`, off by default). A sound the game cuts off (each shot of a rapid-fire weapon cuts off the last) fades out over 5 ms rather than stopping dead, which clicked. The [Xbox audio walkthrough](../../docs/reading/xbox_audio.md) explains the measured HRTF, 24 kHz reverb, level handling and remaining differences (including unimplemented cones). On 5.1 the game gets the AC-3 speaker setting of the Xbox and sends its 2D sounds to the center and back speakers, 3D sounds use HRTF and share the front and back pairs, and the reverb plays from the front and back pairs. The game sends nothing to the LFE channel. |
 | Input | XInput on SDL3 (`src/xinput_sdl.c`): keyboard, mouse, gamepads with rumble, and the debug keyboard for the console. |
 | Files | The Win32 file functions and the MSVC file functions on POSIX, with the translation of Xbox paths. |
@@ -1963,7 +2151,7 @@ definition. Without this check, the linker gives the reference the address
 - The other files include the SDK declarations through `platform.h`. Thus
   the compiler examines each definition against the SDK prototype.
 - `src/halo_linker_common.c` gives weak storage for some globals of the
-  January link, and for `fast_ftol_C` and `main_crash`.
+  January link, and for `fast_ftol_C`.
 - `main/d3d_intimacy.cpp` reads a private structure of the Xbox Direct3D.
   The Linux build does not use this file. `src/d3d8_gl.c` gives
   `d3d_find_flipcount`.
@@ -2017,6 +2205,7 @@ Other changes:
 | `scenario/scenario.c` | The BSP connection tables have names, not MSVC offsets. |
 | `rasterizer/xbox/rasterizer_xbox_environment_fog.c` | A local pointer gets its value from the file-scope array with the same name. |
 | `game/player_control.c` | The mouse aims the player on controller 1 directly. |
+| `game/player_control.c` | `dualsense_game_update` (`game/dualsense_game.c`) runs after local input, including menus and dead players, and requests feedback from the weapon, physical action mapping and gameplay state. Map initialization/unload calls `dualsense_game_reset`; the saved-game before-load callback resets checkpoint history too. See the [DualSense walkthrough](../../docs/reading/dualsense.md). |
 | `game/player_queues_new.c` | When a client machine's input stops arriving, its player stands still but keeps its one-shot buttons (flashlight, action, equipment, reload) pressed. Holding them does nothing. If they were released, each one still held when the input comes back would fire a second time. |
 | `sound/game_sound.c` | The game calculates the obstruction of each sound one time for each tick, not for each frame. |
 | `effects/player_effects.c` | A camera shake or impulse is drawn as the first frame after a tick made it by every frame until the next tick, as the Xbox drew it for the tick: its full scale showed only on that first frame, an eighth of the tick at 240 frames a second, so firing shook the view a fraction as much, and the assault rifle's short kick hardly at all. |
@@ -2039,10 +2228,10 @@ Other changes:
 | `hs/hs.c` | The console's `mods_reload`, `mods_enable` and `mods_list`, which a client may run too. |
 | `ai/action_vehicle.c` | On Custom Edition maps, AI can take a seat in any unit a script sends it to, bipeds included, as on Halo PC (`ai_scripting_go_to_vehicle_internal` accepts any unit). On Xbox maps, only vehicle seats. |
 | `hs/hs_runtime.c`, `hs/object_lists.c`, `units/units.c`, `objects/scenery.c` | A script that holds an object or a list that no longer exists gets none, not a crash: a global, a function's result or an argument with a deleted object's index is none, and walking a list passes over the objects that are gone. `list_count` still counts them. |
-| `interface/ui_widget.c`, `interface/ui_widget_event_handler_functions.c`, `interface/ui_widget_game_data_input_functions.c` | The main menu is the PC version's from `port/assets/menus` (`display.menus`); the menus' widgets can call the port's functions (`game/menu_functions.c`) and send the PC version's custom activation event; the widgets' memory is 256 KB, not 16 KB; the main menu and Multiplayer clear co-op's controllers, so that a gamepad going back to controller 1 is not a controller unplugged; the lobby's split screen players leave alone, and one who quits in game is not joined to the next game (`interface/player_ui.c`). |
+| `interface/ui_widget.c`, `interface/ui_widget_event_handler_functions.c`, `interface/ui_widget_game_data_input_functions.c` | The main menu is the PC version's from `port/assets/menus` (`display.menus`); the menus' widgets can call the port's functions (`game/menu_functions.c`) and send the PC version's custom activation event; the port's functions can tell a screen gone back to from one opened (the settings screens' changes kept while a page is open are shown only then); the widgets' memory is 256 KB, not 16 KB; the main menu switches between the Xbox's menus and the PC version's (`game/menu_switch.c`); the main menu and Multiplayer clear co-op's controllers, so that a gamepad going back to controller 1 is not a controller unplugged; the lobby's split screen players leave alone, and one who quits in game is not joined to the next game (`interface/player_ui.c`). |
 | `interface/player_ui.c` | Fast setup opens the pregame screen through the port's menus (the lobby), as `interface/ui_widget.c` does. |
 | `interface/ui_widget.c` | After a won network co-op level, the host gets the same pregame screen as a client. Its START NOW starts the next level, which `network_game_server_port_cooperative_won` has already set up. The original shows the host the map select, which pauses the countdown and lists multiplayer maps. |
-| `game/game_engine.c`, `game/game_engine.h`, `game/game_engine_slayer.c`, `game/game.c`, `game/aim_assist.c`, `game/players.c`, `objects/damage.c`, `objects/objects.c`, `units/units.c`, `items/weapons.c`, `saved games/playlist_profile.c`, `saved games/saved_game_files.c` | OpenCE's gametypes (`game/game_modes.c`, "OpenCE gametypes"): the gametype's PC options carry a mode and Hardcore with their options; the built-in ones are written after the Xbox's default gametypes; Infection's and Gun Game's game engines are Slayer's with their rules; SWAT's headshots, Hardcore's motion sensor, aim assist and restore of the killer; Infection's zombies' skulls, grenades, powerups, seats and melee. |
+| `game/game_engine.c`, `game/game_engine.h`, `game/game_engine_slayer.c`, `game/game.c`, `game/aim_assist.c`, `game/players.c`, `objects/damage.c`, `objects/objects.c`, `units/units.c`, `items/weapons.c`, `saved games/playlist_profile.c`, `saved games/saved_game_files.c` | OpenCE's gametypes (`game/game_modes.c`, "OpenCE gametypes"): the gametype's PC options carry a mode and Hardcore with their options; the built-in ones are written after the Xbox's default gametypes; Infection's and Gun Game's game engines are Slayer's with their rules, Headhunter's King's (`game/game_engine_king.c`: its score is the skulls delivered, not the time on the hill); SWAT's headshots, Hardcore's motion sensor, aim assist and restore of the killer; Infection's zombies' skulls, grenades, powerups, seats and melee. |
 | `game/game_time.c`, `main/main.c` | With `debug.fixed_step`, a game of one machine runs a tick a frame, each frame taking a tick's time, so that it plays the same every time (`tools/stagekit`). |
 | `input/input_abstraction.c`, `game/player_control.c`, `game/players.c`, `game/player_queues_new.c`, `units/units.h` | The keyboard and mouse's actions (`src/xinput_sdl.c`, `include/halo_keyboard.h`) join controller 1's game controls; their reload key reloads on its own, and their action key only acts (a control flag of the port's, sent with the player's action, stops the reload the controller's X falls back to). |
 | `saved games/player_profile.h`, `interface/player_ui.c` | A sixth button layout, the Master Chief Collection's Bumper Jumper (`profile.button_preset` 5), and a seventh, Fishsticks (6: zoom on the left trigger, melee on the right stick's button, grenade throw on the right bumper, crouch on B, grenade switch on the pad's left, which then does not move you), and an eighth, Recon (7: the standard buttons with action and reload on the right bumper, grenade switch on the left bumper, flashlight on X). A layout the build does not know (a later build's) gets the standard buttons, not none, which moved start and back and stopped the game. |
@@ -2085,6 +2274,9 @@ Other changes:
 | `main/main.c`, `cutscene/cinematics.c`, `saved games/game_state.c` | While a cutscene can be skipped and the checkpoint its skip goes back to is taken, another checkpoint waits until the cutscene can no longer be skipped (`cinematic_skip_stop`) as one that is not safe would: a `game_save` gives up after as many ticks, a `game_save_totally_unsafe` at once, and a skip lets go of it. A map's script that saves every so often (Mercury Rising's `passive_saving`, a50's and b40's `general_save`) replaced the skip's checkpoint with one partway into the cutscene, and the skip played the rest of the cutscene again. |
 | `sound/game_sound.c`, `physics/collisions.c`, `physics/collisions.h` | A sound's wall test asks only whether something is in the way (`collision_port_test_vector_blocked`), as a ray tracer's shadow and occlusion rays do, and ends at the first hit: a ray blocked by the level tests no objects, and among objects it ends at the first that blocks. Each sound is tested as often as before and its answer is the same; the nearest hit, which the sound never used, is no longer looked for. In a 32x co-op crowd on Assault on the Control Room, a sound's test took about a quarter less time with this and per-type cluster lists of objects together (1.24 to 0.92 microseconds on average, over about 48,000 rays in each of two runs each way). |
 | `math/real_math.h` | `square_root` takes the root in single precision, one instruction on every port (`__builtin_elementwise_sqrt`; the double root, as before, where the compiler lacks it), not of the float as a double rounded back: the same bits for every float (a double carries more than twice a float's precision), without two conversions and the slower double root. `sqrtf` would not do: on 32-bit Windows it can be a call into the C runtime. |
+| `main/main.c` | The talking timer (`game/talking_timer.c`) runs each frame. |
+| `main/main.c`, `rasterizer/common/rasterizer_common.c` | The camera's far clip distance is `display.draw_distance` (`game/draw_distance.c`): put in place as each map loads, before its scripts run, and in the frame the setting changes. The original kept a far clip distance the console or a script set from one map to the next. |
+| `game/game_engine.c` | Halo PC's countdown of a time limit's end (`display.time_remaining`): each local player's HUD messages get `20:00 Remaining`, `15:00 Remaining`, `10:00 Remaining`, each minute from `5:00 Remaining` to `1:00 Remaining`, ` :30 Remaining`, then ` :05 Remaining` to ` :01 Remaining`, the game's time string and `ui\multiplayer_game_text`'s ` Remaining`, as the scoreboard's title has. |
 
 The x86 inline assembly of the game is replaced by C. Thus the compiler
 can optimize that code for each processor:

@@ -123,6 +123,8 @@ symbols in this file:
 #include "rasterizer/xbox/rasterizer_xbox_draw_primitives.h"
 #include "rasterizer/xbox/rasterizer_xbox_internal.h"
 #include "rasterizer/xbox/rasterizer_xbox_models.h"
+#include "held_weapon_lighting.h" /* port: port/linux/game/held_weapon_lighting.c */
+#include "modern_shadows.h" /* port: receiver-specific shadow maps */
 #include "view_fov.h" /* port: port/linux/game/view_fov.c */
 
 /* ---------- constants */
@@ -628,6 +630,8 @@ void _rasterizer_model_end(
 			viewmodel_projection_end();	/* port: (view_fov.c) */
 			rasterizer_set_frustum_z(0.0f, 0.0f);
 		}
+		modern_shadows_receiver(FALSE, NONE); /* port: end receiver-specific shadows */
+		modern_environment_model_clear(); /* port: no visibility leaks into other draws */
 		local_parameters = NULL;
 	}
 
@@ -661,6 +665,10 @@ void _rasterizer_model_begin(
 				rasterizer_globals.first_person_weapon_far_clip_distance);
 		}
 
+		/* port: receiver identity keeps optional light-owner shadow exceptions local to this model. */
+		modern_shadows_receiver(TEST_FLAG(parameters->geometry_flags, _rasterizer_geometry_first_person_bit), parameters->unique_identifier);
+		/* port: feature-owned distant-light visibility, before this model draws. */
+		modern_shadows_environment_model(parameters, TEST_FLAG(parameters->geometry_flags, _rasterizer_geometry_first_person_bit));
 		local_parameters = parameters;
 		local_parameters_queued_flag = FALSE;
 		local_do_not_change_z_stencil_states =
@@ -1071,6 +1079,18 @@ static void set_environment_shader_pixel_shader(
 	return;
 }
 
+/* port: record the posed local body only on its depth-writing path.
+Camouflage queues transparent geometry and alpha-blended decals leave depth alone. */
+static void rasterizer_model_record_leg_depth(
+	boolean depth_write,
+	long triangle_count,
+	struct vertex_buffer const *vertex_buffer)
+{
+	if (depth_write && TEST_FLAG(local_parameters->geometry_flags, _rasterizer_geometry_first_person_legs_bit) &&
+		triangle_count > 0 && vertex_buffer && vertex_buffer->count > 0)
+		render.first_person_legs_unit_index = local_parameters->unique_identifier;
+}
+
 void rasterizer_model_draw_environment_shader(
 	struct shader *shader,
 	short shader_permutation_index,
@@ -1139,6 +1159,7 @@ void rasterizer_model_draw_environment_shader(
 				global_d3d_device,
 				D3DRS_ZWRITEENABLE,
 				TRUE);
+			rasterizer_model_record_leg_depth(TRUE, triangle_count, vertex_buffer);
 			IDirect3DDevice8_SetRenderState(
 				global_d3d_device,
 				D3DRS_ZFUNC,
@@ -1792,6 +1813,7 @@ void _rasterizer_model_draw(
 						global_d3d_device,
 						D3DRS_ZWRITEENABLE,
 						!alpha_blended_decal);
+					rasterizer_model_record_leg_depth(!alpha_blended_decal, triangle_count, vertex_buffer);
 					IDirect3DDevice8_SetRenderState(
 						global_d3d_device,
 						D3DRS_ZFUNC,
@@ -1847,7 +1869,9 @@ void _rasterizer_model_draw(
 					0,
 					1,
 					shader_model->model.base_map.index,
-					shader_permutation_index);
+					/* port: the flag's team applies only to the base map */
+					model_base_map_permutation(local_parameters->geometry_flags,
+						shader_model->model.base_map.index, shader_permutation_index));
 				IDirect3DDevice8_SetTextureStageState(
 					global_d3d_device, 0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 				IDirect3DDevice8_SetTextureStageState(
@@ -1999,6 +2023,11 @@ void _rasterizer_model_draw(
 					self_illumination_color.green *= external_color->green;
 					self_illumination_color.blue *= external_color->blue;
 				}
+
+				/* port: optional AR screen emission, confined to its authored mask. */
+				ammo_counter_lighting_screen(shader, &self_illumination_color);
+				/* port: optional masked needle emission in both weapon models. */
+				needler_lighting_material(shader, &self_illumination_color);
 
 				if (shader_model->model.change_color_source>0 &&
 					shader_model->model.change_color_source<
@@ -2340,6 +2369,9 @@ void _rasterizer_model_draw(
 						shader_model->model.flags,
 						_shader_model_true_atmospheric_fog_bit));
 
+				/* port: boost only the optional AR display material draw. */
+				ammo_counter_lighting_draw_begin(shader, pixel_shader.rgb_outputs[7]);
+
 				IDirect3DDevice8_SetRenderState(
 					global_d3d_device,
 					D3DRS_CULLMODE,
@@ -2428,6 +2460,8 @@ void _rasterizer_model_draw(
 								vertex_buffer);
 					}
 				}
+				/* port: restore the display output before fog or another material. */
+				ammo_counter_lighting_draw_end();
 			}
 
 			if (local_environment_fog_screen_flag)

@@ -15,6 +15,20 @@ header included in hcex build.
 
 /* ---------- constants */
 
+/* port: a view-space sprite in the world's transparent pass, projected at
+the weapon FOV. Bits 0-8 are the original rasterizer geometry flags. */
+enum
+{
+	_rasterizer_geometry_weapon_projection_bit = 9,
+	_rasterizer_geometry_first_person_legs_bit,
+	/* port: only a model shader's base map may use team pictures */
+	_rasterizer_geometry_red_flag_bit,
+	_rasterizer_geometry_blue_flag_bit,
+};
+
+/* port: these bits pass through render_model, whose other flags use bits 0-4 */
+#define RASTERIZER_FLAG_TEAM_MASK (FLAG(_rasterizer_geometry_red_flag_bit) | FLAG(_rasterizer_geometry_blue_flag_bit))
+
 enum
 {
 	MAXIMUM_WINDOWS = 4,
@@ -39,9 +53,9 @@ enum
 	contrails (a request that would fill the buffer is refused) */
 	RASTERIZER_MAXIMUM_DYNAMIC_TRIANGLES = 49152,
 	RASTERIZER_MAXIMUM_DYNAMIC_TRIANGLE_BUFFERS = 1024,
-	/* four per particle (build_sprites_begin), for the native builds' larger
-	particle pool (halo_port_capacity.h) */
-	RASTERIZER_MAXIMUM_DYNAMIC_UNLIT_VERTICES = 4 * HALO_PORT_MAXIMUM_PARTICLES,
+	/* port: both particle pools share this buffer. A request that would
+	fill it exactly is refused by _rasterizer_dynamic_vertices_new. */
+	RASTERIZER_MAXIMUM_DYNAMIC_UNLIT_VERTICES = 4 * (HALO_PORT_MAXIMUM_PARTICLES + HALO_PORT_MAXIMUM_GLOW_PARTICLES) + 1,
 	RASTERIZER_MAXIMUM_DYNAMIC_LIT_VERTICES = 2,
 	RASTERIZER_MAXIMUM_DYNAMIC_SCREEN_VERTICES = 16384,
 	RASTERIZER_MAXIMUM_DYNAMIC_MODEL_VERTICES = 2048,
@@ -596,6 +610,30 @@ void rasterizer_environment_shadow_draw(
 	struct vertex_buffer const *vertex_buffer);
 void rasterizer_environment_shadows_end(
 	void);
+
+/* port: object shadows drawn in batches, each batch's maps and then their
+projections (rasterizer_xbox_shadows.c, render_objects.c): at most this
+many, their blurred maps' slots past the first in at most this much of the
+GPU's memory */
+#define RASTERIZER_SHADOW_PORT_BATCH 32
+#define RASTERIZER_SHADOW_PORT_BATCH_BYTES (32UL << 20)
+struct rasterizer_shadow_port_saved
+{
+	real_matrix4x3 matrix;
+	real_rgb_color color;
+	real radius;
+	long scale;
+	long slot;
+};
+long rasterizer_environment_shadow_port_batch_size(
+	void);
+void rasterizer_environment_shadow_port_map_done(
+	long slot,
+	struct rasterizer_shadow_port_saved *saved);
+void rasterizer_environment_shadow_port_project_begin(
+	struct rasterizer_shadow_port_saved const *saved);
+void rasterizer_environment_shadow_port_batches_end(
+	void);
 void rasterizer_environment_diffuse_textures_end(
 	void);
 void rasterizer_environment_diffuse_texture_draw(
@@ -904,6 +942,17 @@ void rasterizer_draw_unicode_string(
 /* port: visible ink metrics and a scoped fractional offset for aligned adornments. */
 void rasterizer_unicode_string_ink_bounds(rectangle2d const *bounds,
     wchar_t const *text, real_rectangle2d *ink);
+/* port: Windows chat's system-font glyphs share the regular text atlas */
+#ifdef HALO_WINDOWS
+struct rasterizer_chat_character
+{
+	word code;
+	short x;
+};
+short rasterizer_chat_character_width(long font_index, word character);
+void rasterizer_draw_chat_characters(long font_index, rectangle2d const *bounds,
+	struct rasterizer_chat_character const *characters, short count, real_argb_color const *color);
+#endif
 void rasterizer_draw_unicode_string_offset(rectangle2d const *bounds,
     wchar_t const *text, real offset_x, real offset_y);
 /* port: scoped local text scaling for compact keyboard keycaps. */

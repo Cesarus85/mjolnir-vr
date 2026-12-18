@@ -103,6 +103,7 @@ this list to generate the guest's entry points */
 	X(glBindBufferBase) \
 	X(glBindBufferRange) \
 	X(glGenVertexArrays) \
+	X(glDeleteVertexArrays) \
 	X(glBindVertexArray) \
 	X(glEnableVertexAttribArray) \
 	X(glDisableVertexAttribArray) \
@@ -125,6 +126,7 @@ this list to generate the guest's entry points */
 	X(glLinkProgram) \
 	X(glGetProgramiv) \
 	X(glGetProgramInfoLog) \
+	X(glDeleteProgram) \
 	X(glUseProgram) \
 	X(glGetUniformLocation) \
 	X(glUniform1i) \
@@ -153,7 +155,6 @@ program binary cache (xgpu_program_cache.c) and the eyes' foveation
 (d3d8_gl.c); the optional ones, of GL_QCOM_texture_foveated and
 GL_KHR_parallel_shader_compile, as above */
 #define GL_ANDROID_FUNCTIONS(X) \
-	X(glDeleteProgram) \
 	X(glProgramParameteri) \
 	X(glGetProgramBinary) \
 	X(glProgramBinary) \
@@ -168,6 +169,13 @@ GL_KHR_parallel_shader_compile, as above */
 	X(glGetString) \
 	X(glGetIntegerv) \
 	X(glGetTexImage) \
+	X(glGetMultisamplefv) \
+	X(glTexStorage2D) \
+	X(glTexStorage2DMultisample) \
+	X(glTextureView) \
+	X(glReadBuffer) \
+	X(glUniformMatrix4fv) \
+	X(glDeleteSamplers) \
 	X(glCopyImageSubData) \
 	X(glGenerateMipmap) \
 	X(glGetError) \
@@ -235,10 +243,14 @@ GL_KHR_parallel_shader_compile, as above */
 	X(glBindBuffer) \
 	X(glBufferData) \
 	X(glBufferSubData) \
+	X(glGetBufferParameteriv) \
+	X(glClearNamedBufferSubData) \
+	X(glCopyNamedBufferSubData) \
 	X(glBufferStorage) \
 	X(glMapBufferRange) \
 	X(glBindBufferBase) \
 	X(glGenVertexArrays) \
+	X(glDeleteVertexArrays) \
 	X(glBindVertexArray) \
 	X(glEnableVertexAttribArray) \
 	X(glDisableVertexAttribArray) \
@@ -248,6 +260,7 @@ GL_KHR_parallel_shader_compile, as above */
 	X(glVertexAttribIFormat) \
 	X(glVertexAttribBinding) \
 	X(glBindVertexBuffer) \
+	X(glFramebufferTextureLayer) \
 	X(glBindTextures) \
 	X(glVertexAttrib4fv) \
 	X(glVertexAttribI4ui) \
@@ -284,6 +297,7 @@ GL_KHR_parallel_shader_compile, as above */
 	X(glGetQueryObjectuiv) \
 	X(glMemoryBarrier) \
 	X(glCreateQueries) \
+	X(glDeleteQueries) \
 	X(glIsQuery) \
 	X(glGetQueryBufferObjectuiv) \
 	X(glFenceSync) \
@@ -380,6 +394,7 @@ pointers, sees the declarations without these aliases */
 #define glBindBufferBase halo_glBindBufferBase
 #define glBindBufferRange halo_glBindBufferRange
 #define glGenVertexArrays halo_glGenVertexArrays
+#define glDeleteVertexArrays halo_glDeleteVertexArrays
 #define glBindVertexArray halo_glBindVertexArray
 #define glEnableVertexAttribArray halo_glEnableVertexAttribArray
 #define glDisableVertexAttribArray halo_glDisableVertexAttribArray
@@ -402,6 +417,7 @@ pointers, sees the declarations without these aliases */
 #define glLinkProgram halo_glLinkProgram
 #define glGetProgramiv halo_glGetProgramiv
 #define glGetProgramInfoLog halo_glGetProgramInfoLog
+#define glDeleteProgram halo_glDeleteProgram
 #define glUseProgram halo_glUseProgram
 #define glGetUniformLocation halo_glGetUniformLocation
 #define glUniform1i halo_glUniform1i
@@ -418,7 +434,6 @@ pointers, sees the declarations without these aliases */
 #define glIsEnabled halo_glIsEnabled
 #define glGetQueryObjectuiv halo_glGetQueryObjectuiv
 #ifdef HALO_ANDROID
-#define glDeleteProgram halo_glDeleteProgram
 #define glProgramParameteri halo_glProgramParameteri
 #define glGetProgramBinary halo_glGetProgramBinary
 #define glProgramBinary halo_glProgramBinary
@@ -429,6 +444,13 @@ pointers, sees the declarations without these aliases */
 #define glGetString halo_glGetString
 #define glGetIntegerv halo_glGetIntegerv
 #define glGetTexImage halo_glGetTexImage
+#define glGetMultisamplefv halo_glGetMultisamplefv
+#define glTexStorage2D halo_glTexStorage2D
+#define glTexStorage2DMultisample halo_glTexStorage2DMultisample
+#define glTextureView halo_glTextureView
+#define glReadBuffer halo_glReadBuffer
+#define glUniformMatrix4fv halo_glUniformMatrix4fv
+#define glDeleteSamplers halo_glDeleteSamplers
 #define glCopyImageSubData halo_glCopyImageSubData
 #define glGenerateMipmap halo_glGenerateMipmap
 #define glGetError halo_glGetError
@@ -496,10 +518,14 @@ pointers, sees the declarations without these aliases */
 #define glBindBuffer halo_glBindBuffer
 #define glBufferData halo_glBufferData
 #define glBufferSubData halo_glBufferSubData
+#define glGetBufferParameteriv halo_glGetBufferParameteriv
+#define glClearNamedBufferSubData halo_glClearNamedBufferSubData
+#define glCopyNamedBufferSubData halo_glCopyNamedBufferSubData
 #define glBufferStorage halo_glBufferStorage
 #define glMapBufferRange halo_glMapBufferRange
 #define glBindBufferBase halo_glBindBufferBase
 #define glGenVertexArrays halo_glGenVertexArrays
+#define glDeleteVertexArrays halo_glDeleteVertexArrays
 #define glBindVertexArray halo_glBindVertexArray
 #define glEnableVertexAttribArray halo_glEnableVertexAttribArray
 #define glDisableVertexAttribArray halo_glDisableVertexAttribArray
@@ -509,6 +535,7 @@ pointers, sees the declarations without these aliases */
 #define glVertexAttribIFormat halo_glVertexAttribIFormat
 #define glVertexAttribBinding halo_glVertexAttribBinding
 #define glBindVertexBuffer halo_glBindVertexBuffer
+#define glFramebufferTextureLayer halo_glFramebufferTextureLayer
 #define glBindTextures halo_glBindTextures
 #define glVertexAttrib4fv halo_glVertexAttrib4fv
 #define glVertexAttribI4ui halo_glVertexAttribI4ui
@@ -545,6 +572,7 @@ pointers, sees the declarations without these aliases */
 #define glGetQueryObjectuiv halo_glGetQueryObjectuiv
 #define glMemoryBarrier halo_glMemoryBarrier
 #define glCreateQueries halo_glCreateQueries
+#define glDeleteQueries halo_glDeleteQueries
 #define glIsQuery halo_glIsQuery
 #define glGetQueryBufferObjectuiv halo_glGetQueryBufferObjectuiv
 #define glFenceSync halo_glFenceSync

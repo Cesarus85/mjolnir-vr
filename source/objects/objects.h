@@ -93,6 +93,8 @@ enum
 	_object_has_collision_model_bit,
 	_object_force_baseline_update_bit,
 	_object_has_been_updated_from_network_bit,
+	/* port: object is in Forge Phased mode; skipped by standard collision tests */
+	_object_forge_phased_bit,
 	NUMBER_OF_OBJECT_DATA_FLAGS,
 };
 
@@ -370,6 +372,9 @@ long cluster_get_first_noncollideable_object(long *reference_index, short cluste
 long cluster_get_next_noncollideable_object(long *reference_index);
 long cluster_get_first_collideable_object(long *reference_index, short cluster_index);
 long cluster_get_next_collideable_object(long *reference_index);
+/* port: the changes to the cluster's list of collideable objects so far
+(object_bounds_cache.c) */
+unsigned long cluster_port_collideable_object_changes(short cluster_index);
 short object_get_next_cluster(struct object_cluster_iterator *iterator, long object_index);
 void *object_try_and_get_and_verify_type(long object_index, unsigned long valid_type_flags);
 void *object_get_and_verify_type(long object_index, unsigned long valid_type_flags);

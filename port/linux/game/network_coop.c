@@ -82,6 +82,7 @@ index and tag, since the map placed them at the same index everywhere.
 #include "camera/observer.h"
 #include "cutscene/cinematics.h"
 #include "devices/devices.h"
+#include "editor/editor_stubs.h"
 #include "effects/effect_definitions.h"
 #include "effects/player_effects.h"
 #include "game/game.h"
@@ -2265,6 +2266,7 @@ void network_coop_new_game(
 	host_looping_sound_count = 0;
 	client_looping_sounds.count = 0;
 	coop_sound_sync_reset();
+	coop_spectate_reset();
 	host_hud_state.objective = NONE;
 	host_hud_state.nav_point_count = 0;
 	skip_vote_clear();
@@ -2627,6 +2629,46 @@ boolean network_game_port_vehicle_riding(
 	struct network_game *game = network_game_get_game();
 
 	return game && TEST_FLAG(game->cooperative_flags, _network_game_cooperative_vehicle_riding_bit);
+}
+
+boolean network_game_port_enemy_vehicle_entry_enabled(
+	struct network_game const *game)
+{
+	boolean enabled = FALSE;
+
+	if (game->variant.game_engine_index != game_engine_none)
+	{
+		if (halo_server_mode() && config_boolean("server.enemy_vehicle_entry_override_gametype"))
+			enabled = config_boolean("server.enemy_vehicle_entry") != 0;
+		else
+			enabled = TEST_FLAG(game->variant.universal_variant.flags, _game_variant_enemy_vehicle_entry_bit);
+	}
+	return enabled;
+}
+
+/* The decision is fixed for the round, including for late arrivals. */
+void network_game_port_enemy_vehicle_entry_start(
+	struct network_game *game)
+{
+	boolean enabled = network_game_port_enemy_vehicle_entry_enabled(game);
+
+	SET_FLAG(game->cooperative_flags, _network_game_enemy_vehicle_entry_bit, enabled);
+}
+
+boolean network_game_port_enemy_vehicle_entry(
+	void)
+{
+	short connection = game_connection();
+	struct network_game *game;
+
+	if (!game_engine_running() || game_in_editor())
+		return FALSE;
+	if (connection == _game_connection_local)
+		return TEST_FLAG(game_engine_get_variant()->universal_variant.flags, _game_variant_enemy_vehicle_entry_bit);
+	if (connection != _game_connection_network_server && connection != _game_connection_network_client)
+		return FALSE;
+	game = network_game_get_game();
+	return game && TEST_FLAG(game->cooperative_flags, _network_game_enemy_vehicle_entry_bit);
 }
 
 boolean network_coop_devices_remote(
@@ -3381,6 +3423,7 @@ the host's comparison baselines: treating a restored device as newly loaded
 would suppress the state clients need. Checkpoint and session metadata stay. */
 void network_coop_reset_recovery(void)
 {
+	coop_spectate_reset();
 	if (coop_client())
 	{
 		client_stop_script_sounds();

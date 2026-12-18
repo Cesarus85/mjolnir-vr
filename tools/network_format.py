@@ -43,6 +43,15 @@ def _hash(text):
     return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()[:12]
 
 
+def _enum_members(block):
+    value = -1
+    for member in block[block.index("{") + 1:block.rindex("}")].split(","):
+        if member.strip():
+            name, _, expression = (part.strip() for part in member.partition("="))
+            value = int(expression, 0) if expression else value + 1
+            yield name, value
+
+
 def items():
     """the wire format's items, name to value"""
     paths = sorted((ROOT / "port/linux/game").glob("network_*.[ch]"))
@@ -58,16 +67,13 @@ def items():
         result[name] = str(value)
 
     for text in texts:
-        for block in _blocks(text, r"^struct distributed_\w+\s*\{"):
+        for block in _blocks(text, r"^struct (?:distributed_\w+|preview_packet|preview_row)\s*\{"):
             structs[re.match(r"struct (\w+)", block).group(1)] = block
         for block in _blocks(text, r"^enum\b[^;{]*\{"):
             if ("_distributed_" not in block and "network_game_message_type" not in block and
                     "_vehicle_riding_deck_falling_bit" not in block):
                 continue
-            value = -1
-            for member in filter(None, map(str.strip, block[block.index("{") + 1:block.rindex("}")].split(","))):
-                name, _, expression = (part.strip() for part in member.partition("="))
-                value = int(expression, 0) if expression else value + 1
+            for name, value in _enum_members(block):
                 if not name.startswith("NUMBER_OF_"):
                     add(f"enum {name}", value)
         for name, value in re.findall(r"^#define (DISTRIBUTED_\w+)\s+(.*?)\s*$", text, re.M):
@@ -75,7 +81,7 @@ def items():
     sent = {name for name in structs if name.endswith("_message") or f"sizeof(struct {name})" in everything}
     while True:
         bodies = " ".join(structs[name].split("{", 1)[1] for name in sent)
-        held = structs.keys() & set(re.findall(r"\bstruct (distributed_\w+)", bodies))
+        held = structs.keys() & set(re.findall(r"\bstruct (\w+)", bodies))
         if held <= sent:
             break
         sent |= held
@@ -139,7 +145,10 @@ def items():
         share += re.sub(r"/\*.*?\*/", " ", (ROOT / "port/linux/game" / header).read_text(), flags=re.S)
     for name in ("mcc_share_request", "mcc_share_response", "mcc_share_entry"):
         add(f"struct {name}", _hash(next(_blocks(share, rf"^struct {name}\s*\{{"))))
-    for name in ("mcc_share_op", "mcc_share_result", "mcc_share_file_kind"):
+    # Peers negotiate new sharing operations; existing operation numbers must stay stable.
+    for name, value in _enum_members(next(_blocks(share, r"^enum mcc_share_op\s*\{"))):
+        add(f"enum {name}", value)
+    for name in ("mcc_share_result", "mcc_share_file_kind"):
         add(f"enum {name}", _hash(next(_blocks(share, rf"^enum {name}\s*\{{"))))
     for name, value in re.findall(r"^#define (MCC_SHARE_(?:LEVEL_SIZE|CHUNK_BYTES|MANIFEST_PAGE|LEAF_SIZE|CREDIT_SIZE|STAGE_FILES|"
                                   r"MAXIMUM_\w+)) ([^\n]+)", share, re.M):

@@ -14,9 +14,11 @@ listed locked (its token nowhere in the listing), opened by its password
 alone; and the hosts' pings: a game's host probed with its listing's token,
 its ping listed and kept, probed again on Refresh (marked as Refresh's
 until that probe ends, a probe of its own two minutes on not), and a game
-with a password never; and the probes started in the order the games are
+with a password never; the probes started in the order the games are
 shown (p2p_lobby_shown), those not shown last, past one refused, none
-while listings wait to be checked. Prints PASS or the failures.
+while listings wait to be checked; and Refresh: a game whose host is
+silent gone 7 s after the query went to a broker, one a master server
+lists kept. Prints PASS or the failures.
 */
 
 #include "p2p_internal.h"
@@ -37,12 +39,14 @@ static unsigned char seed[P2P_SEED_SIZE] = { 42 };
 static unsigned char signing_key[P2P_KEY_SIZE], x25519_secret[P2P_KEY_SIZE], x25519_public[P2P_KEY_SIZE];
 static unsigned char published[512];
 static int published_size, published_closing, publish_count;
+static int host_bots = -1;
+static int dedicated, master_changes;
 /* the game hosted (its invite's token; NULL: none) */
 static const unsigned char *hosting_token;
 
 void posix_random_bytes(void *buffer, unsigned long size) { memset(buffer, 0x5a, size); }
 unsigned long p2p_now(void) { return clock_now; }
-int config_boolean(const char *name) { (void)name; return 1; }
+int config_boolean(const char *name) { return strcmp(name, "server.list_on_brokers") != 0; }
 long config_integer(const char *name) { (void)name; return 0; }
 void platform_log(const char *format, ...) { (void)format; }
 
@@ -78,7 +82,13 @@ void p2p_sign(const void *message, int size, unsigned char *signature)
 }
 void p2p_new_invite_if_listed(void) {}
 void p2p_signal_lobby_topics(int listed, int browsing) { (void)listed; (void)browsing; }
-void p2p_signal_lobby_query(void) {}
+static int query_brokers = 1, query_held;
+int p2p_signal_lobby_query(void)
+{
+	if (query_brokers && !query_held)
+		p2p_lobby_query_sent();
+	return query_brokers;
+}
 void p2p_signal_lobby_publish(const unsigned char *listing, int size, int closing)
 {
 	memcpy(published, listing, (size_t)size);
@@ -87,14 +97,13 @@ void p2p_signal_lobby_publish(const unsigned char *listing, int size, int closin
 	publish_count++;
 }
 void p2p_signal_lobby_quit(void) {}
-/* (not a dedicated server, and no master servers: master_list.c) */
-int halo_server_mode(void) { return 0; }
+int halo_server_mode(void) { return dedicated; }
 void master_list_browse(int on) { (void)on; }
 void master_list_refresh(void) {}
 /* (the token handed out with a listing, and the masters' prompt publish:
 p2p.c, server_master.c) */
 void p2p_token_listed(const unsigned char *token) { (void)token; }
-void server_master_changed(void) {}
+void server_master_changed(void) { master_changes++; }
 
 /* the probes asked for (p2p.c's), the last one's host and token, and the
 hosts in the order probed: each ends at once, its host not reached (as
@@ -133,7 +142,14 @@ static void lobby_update(const unsigned char *token, int player_count, int maxim
 {
 	probe_asked = 0;
 	pthread_mutex_lock(&p2p_lock);
-	p2p_lobby_update(token, player_count, maximum_player_count);
+	p2p_lobby_update(token, player_count, maximum_player_count, host_bots);
+	pthread_mutex_unlock(&p2p_lock);
+}
+
+static void query_send(void)
+{
+	pthread_mutex_lock(&p2p_lock);
+	p2p_lobby_query_sent();
 	pthread_mutex_unlock(&p2p_lock);
 }
 
@@ -288,7 +304,7 @@ static void lobby_checks(void)
 	hosting_token = token;
 	/* hosting a public game: listed */
 	p2p_set_hosting_public(1);
-	p2p_set_game_listing("Test game", "bloodgulch", "Slayer", 2, 0x81, 1, 0, 1);
+	p2p_set_game_listing("Test game", "bloodgulch", P2P_MAP_UNKNOWN, "Slayer", 2, 0x81, 1, 0, 1, network_version_advertised(0));
 	lobby_update(token, 3, 16);
 	check(publish_count == 1 && !published_closing && p2p_lobby_listed(), "the host publishes its listing");
 	memcpy(first, published, (size_t)published_size);
@@ -297,7 +313,8 @@ static void lobby_checks(void)
 	p2p_lobby_browse(1);
 	hear(first, first_size, 0, NULL);
 	count = games(&listing);
-	check(count == 1, "the browser takes the listing");
+	check(count == 1 && listing.bot_count == -1, "a legacy listing has no bot count");
+	check(listing.map_format == P2P_MAP_UNKNOWN, "a legacy map name does not identify its format");
 	{
 		unsigned char bytes[P2P_KEY_HASH_SIZE + P2P_TOKEN_SIZE];
 		char text[2 * (P2P_KEY_HASH_SIZE + P2P_TOKEN_SIZE) + 1];
@@ -329,7 +346,8 @@ static void lobby_checks(void)
 	lobby_update(token, 3, 16);
 	check(probe_count == count, "a host just timed is not probed again in the same millisecond");
 	/* a change: published again after TRIGGER_INTERVAL */
-	p2p_set_game_listing(NULL, NULL, NULL, 2, 0x81, 1, 1, 1);
+	host_bots = 5;
+	p2p_set_game_listing(NULL, NULL, P2P_MAP_XBOX, NULL, 2, 0x81, 1, 1, 1, network_version_advertised(0));
 	clock_now += 1000;
 	lobby_update(token, 3, 16);
 	check(publish_count == 1, "no publish sooner than 5 s after the last");
@@ -337,8 +355,17 @@ static void lobby_checks(void)
 	lobby_update(token, 3, 16);
 	check(publish_count == 2, "a change published within 5 s");
 	hear(published, published_size, 0, NULL);
-	check(games(&listing) == 1 && listing.in_progress, "the browser takes the newer listing");
+	check(games(&listing) == 1 && listing.in_progress && listing.player_count == 3 && listing.bot_count == 5,
+		"the browser takes both counts from the newer listing");
+	check(listing.map_format == P2P_MAP_XBOX, "the signed listing identifies the Xbox map");
 	check(listing.ping == 42 && probe_count == 1, "the ping is kept, and not timed again soon");
+	host_bots = 0;
+	count = publish_count;
+	clock_now += 5000;
+	lobby_update(token, 3, 16);
+	check(publish_count == count + 1, "a bot-only change republishes the listing");
+	hear(published, published_size, 0, NULL);
+	check(games(&listing) == 1 && listing.bot_count == 0, "zero bots is distinct from unknown");
 	p2p_lobby_refresh();
 	lobby_update(token, 3, 16);
 	check(probe_count == 2 && games(&listing) == 1 && listing.ping == 42,
@@ -450,6 +477,124 @@ static void lobby_checks(void)
 	hear(published, published_size, 0, NULL);
 	check(games(&listing) == 1 && !listing.locked && !strcmp(listing.invite, expected_invite),
 		"a game whose password is taken off is listed open");
+	/* (the host's jitter, 0x5a5a % 2000, is 1.13 s) */
+	clock_now += 10000;
+	p2p_lobby_refresh();
+	lobby_update(token, 3, 16);
+	pthread_mutex_lock(&p2p_lock);
+	p2p_lobby_query_heard();
+	pthread_mutex_unlock(&p2p_lock);
+	count = publish_count;
+	clock_now += 1999;
+	lobby_update(token, 3, 16);
+	check(publish_count == count + 1, "the host answers Refresh within 2 s");
+	clock_now += 4900;
+	lobby_update(token, 3, 16);
+	check(games(NULL) == 1, "a game is still listed 6.9 s after Refresh's query");
+	clock_now += 1;
+	hear(published, published_size, 0, NULL);
+	clock_now += 100;
+	lobby_update(token, 3, 16);
+	check(games(NULL) == 1, "a game whose host answers 6.9 s after Refresh's query is kept");
+	/* a wipe and a forged listing are no answer, and a second press does not
+	lengthen the wait */
+	clock_now += 10000;
+	query_held = 1;
+	p2p_lobby_refresh();
+	lobby_update(token, 3, 16);
+	hear(published, 0, 0, NULL);
+	memcpy(tampered, published, (size_t)published_size);
+	tampered[9] = (unsigned char)(tampered[9] + 50);
+	tampered[66] = 'X';
+	hear(tampered, published_size, 0, NULL);
+	clock_now += 3000;
+	query_send();
+	query_held = 0;
+	clock_now += 3000;
+	p2p_lobby_refresh();
+	lobby_update(token, 3, 16);
+	clock_now += 3999;
+	lobby_update(token, 3, 16);
+	check(games(NULL) == 1, "a game whose host is silent is kept until 7 s after Refresh's query is sent");
+	clock_now += 1;
+	lobby_update(token, 3, 16);
+	check(games(NULL) == 0, "a game whose host is silent goes 7 s after Refresh's query is sent");
+	/* then a query goes out later, as when a broker connects */
+	hear(published, published_size, 0, NULL);
+	check(games(NULL) == 1, "the host's listing is taken again");
+	clock_now += 1000;
+	query_brokers = 0;
+	p2p_lobby_refresh();
+	lobby_update(token, 3, 16);
+	clock_now += 1000;
+	query_brokers = 1;
+	query_send();
+	clock_now += 10000;
+	lobby_update(token, 3, 16);
+	check(games(NULL) == 1, "Refresh with no broker drops nothing");
+	hear(published, published_size, 0, NULL);
+	check(games(NULL) == 1, "the host's listing is heard again");
+	clock_now += 10000;
+	lobby_update(token, 3, 16);
+	check(games(NULL) == 1, "without Refresh, a game whose host is silent is kept past 5 s");
+	clock_now += 79999;
+	lobby_update(token, 3, 16);
+	check(games(NULL) == 1, "without Refresh, a game whose host is silent is kept until 90 s");
+	clock_now += 1;
+	lobby_update(token, 3, 16);
+	check(games(NULL) == 0, "without Refresh, a game whose host is silent goes at 90 s");
+	/* a master server's game: heard on the master's round, not on Refresh's
+	query */
+	check(p2p_lobby_take_master_listing(published, published_size, "Publisher", "EU", 0, 1, NULL, "4c5f15237c866f6f") &&
+		games(&listing) == 1 && listing.master && !strcmp(listing.favourite_id, "4c5f15237c866f6f"),
+		"the browser keeps the master server's instance id");
+	clock_now += 1000;
+	p2p_lobby_refresh();
+	lobby_update(token, 3, 16);
+	clock_now += 10000;
+	lobby_update(token, 3, 16);
+	check(games(NULL) == 1, "a game a master server lists is kept 10 s after Refresh's query");
+	/* the masters stop listing it; its host's slot still does */
+	for (count = 0; count < 4; count++)
+	{
+		clock_now += 30000;
+		hear(published, published_size, 0, NULL);
+	}
+	check(games(&listing) == 1 && !listing.master, "a game no master has listed for 90 s is the brokers' alone");
+	clock_now += 1000;
+	p2p_lobby_refresh();
+	lobby_update(token, 3, 16);
+	clock_now += 6999;
+	lobby_update(token, 3, 16);
+	check(games(NULL) == 1, "a game no master lists is kept until 7 s after Refresh's query");
+	clock_now += 1;
+	lobby_update(token, 3, 16);
+	check(games(NULL) == 0, "a game no master lists goes 7 s after Refresh's query");
+
+	dedicated = 1;
+	p2p_set_game_listing(NULL, "Arena", P2P_MAP_MCC, NULL, 2, 0x81, 1, 1, 1, network_version_advertised(0));
+	lobby_update(token, 3, 16);
+	count = master_changes;
+	host_bots = 13;
+	lobby_update(token, 3, 16);
+	check(master_changes == count + 1 && !p2p_lobby_listed(), "bot change reaches a master without brokers");
+	first_size = p2p_lobby_host_listing(first, sizeof(first));
+	check(first_size && p2p_lobby_take_master_listing(first, first_size, "Publisher", "EU", 0, 1, NULL, "4c5f15237c866f6f") &&
+		games(&listing) == 1 && listing.dedicated && listing.player_count == 3 && listing.bot_count == 13,
+		"the master's signed listing keeps the split");
+	check(listing.map_format == P2P_MAP_MCC, "the master keeps the MCC format");
+	p2p_set_game_listing(NULL, "Arena", P2P_MAP_CE, NULL, 2, 0x81, 1, 1, 1, network_version_advertised(0));
+	lobby_update(token, 3, 16);
+	first_size = p2p_lobby_host_listing(first, sizeof(first));
+	check(first_size && p2p_lobby_take_master_listing(first, first_size, "Publisher", "EU", 0, 1, NULL, "4c5f15237c866f6f") &&
+		games(&listing) == 1 && listing.map_format == P2P_MAP_CE, "a new format replaces the same map title");
+	p2p_set_game_listing(NULL, "Arena", 255, NULL, 2, 0x81, 1, 1, 1, network_version_advertised(0));
+	lobby_update(token, 3, 16);
+	first_size = p2p_lobby_host_listing(first, sizeof(first));
+	check(first_size && p2p_lobby_take_master_listing(first, first_size, "Publisher", "EU", 0, 1, NULL, "4c5f15237c866f6f") &&
+		games(&listing) == 1 && listing.map_format == P2P_MAP_UNKNOWN, "an unrecognised map format stays unknown");
+	dedicated = 0;
+	host_bots = 0;
 }
 
 /* the server browser: the games shown in the order's (reverse: the other
@@ -487,7 +632,7 @@ static void probe_order_checks(void)
 		p2p_ed25519_public(seed, signing_key, x25519_secret);
 		p2p_x25519(x25519_public, x25519_secret, NULL);
 		p2p_set_hosting_public(1);
-		p2p_set_game_listing(names[index], "bloodgulch", "Slayer", 2, 0, 1, 0, 0);
+		p2p_set_game_listing(names[index], "bloodgulch", P2P_MAP_XBOX, "Slayer", 2, 0, 1, 0, 0, network_version_advertised(0));
 		clock_now += 6000;
 		lobby_update(token, player_counts[index], 16);
 		memcpy(payloads[index], published, (size_t)published_size);
@@ -553,7 +698,7 @@ static void probe_order_checks(void)
 			"a game not shown is probed after those shown");
 	/* Alpha listed by a master server too: neither marked by Refresh nor
 	timed */
-	check(p2p_lobby_take_master_listing(payloads[0], sizes[0], "", "EU", 0, 1, NULL), "a master server's listing is taken");
+	check(p2p_lobby_take_master_listing(payloads[0], sizes[0], "", "EU", 0, 1, NULL, "4c5f15237c866f6f"), "a master server's listing is taken");
 	probe_count = 0;
 	p2p_lobby_refresh();
 	{

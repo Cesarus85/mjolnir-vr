@@ -53,6 +53,16 @@ enum halo_keyboard_action
 (a bit for each halo_keyboard_action): theirs is the first's; none while a
 menu or the console is up, or a chat line is typed */
 unsigned long halo_keyboard_actions(short controller_index);
+/* ... and in the menus (the carnage report's among them), the text chat's
+keys alone (HALO_KEYBOARD_CHAT and HALO_KEYBOARD_TEAM_CHAT): none while a
+text field or the on-screen keyboard types, the console is up, or a chat
+line is typed (port/linux/game/network_chat.c, between a network game's
+rounds) */
+unsigned long halo_keyboard_menu_chat_actions(void);
+/* whether a menu's text field or the game's on-screen keyboard types (the
+keys go to it): the text chat hides meanwhile between a network game's
+rounds */
+int halo_menu_text_typing(void);
 /* Current binding label, slot 0/1; zero and empty for unbound or invalid inputs. */
 int halo_keyboard_binding_label(int action, int slot, char *shown, unsigned int size);
 /* whether voice chat's push to talk is held (controls.push_to_talk), in the
@@ -107,5 +117,25 @@ int halo_chat_system_keyboard_lost(void);
 /* the mouse wheel's notches turned while a chat line is typed, since the
 last call (up positive): they scroll the lines, not the weapons */
 int halo_chat_wheel_steps(void);
+
+#ifdef HALO_WINDOWS
+enum halo_chat_ime_action
+{
+	_chat_ime_text,
+	_chat_ime_cancel,
+	_chat_ime_submit,
+	_chat_ime_channel,
+	_chat_ime_delete,
+	_chat_ime_older,
+	_chat_ime_newer,
+	_chat_ime_paste,
+};
+
+/* SDL text and editing keys share a queue so rapid typing and deletion
+reach the line in the same order. The preview belongs to the input method. */
+int platform_chat_ime_set(int show);
+int platform_chat_ime_next(enum halo_chat_ime_action *action, char *text, int size);
+void platform_chat_ime_preview(char *text, int size);
+#endif
 
 #endif

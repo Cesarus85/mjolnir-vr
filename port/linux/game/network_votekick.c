@@ -43,7 +43,10 @@ chooses:
   TARGET_PROTECTION_SECONDS, both by address and hardware id.
 - The host's own players are never voted against; the host kicks and bans
   as it likes (network_server_manager.c), and its machine votes as any
-  other.
+  other. Nor is a dedicated server's OP (server_commands.c), a player who
+  said their OP code since their machine joined: a vote against one is
+  refused, and one running when the player says it ends, the moment it
+  would kick them too. One kept out before saying it is kept out as anyone.
 - Only the host speaks: what a client did wrong is told to it alone, at
   most once a second; the votes to everyone, only as they change.
 - A machine kicked by a vote is kept out of the host's games, by address
@@ -106,6 +109,10 @@ enum
 	/* p2p.h's P2P_HARDWARE_ID_SIZE */
 	VOTEKICK_HARDWARE_ID_SIZE = 33,
 	VOTE_SECONDS = 45,
+	/* a vote's first seconds, when F1 and F2 (and the D-pad's left and
+	right) do not vote: a key pressed for something else as the vote's box
+	comes up is not a vote */
+	VOTE_CHOOSE_DELAY_SECONDS = 2,
 	/* the time played to vote to end the game, at most */
 	END_GAME_VOTER_SECONDS = 30,
 	/* a game this young is not voted to an end */
@@ -729,6 +736,15 @@ static char const *votekick_end_game_refused(
 	return NULL;
 }
 
+/* whether the vote is to kick a player who is a dedicated server's OP now,
+their machine still the one voted against */
+static boolean votekick_target_is_op(
+	void)
+{
+	return votekick.kind == _network_vote_kick && votekick_target_present() &&
+		server_commands_machine_is_op(votekick.target_machine);
+}
+
 /* the vote passed: the player kicked and kept out, or the game ended; or
 (left) the player left during a vote to kick them, which passes it too (no
 one dodges a vote by leaving), and is kept out as well */
@@ -738,6 +754,14 @@ static void votekick_pass(
 	char notice[160];
 	long ban_minutes = PIN(config_integer("network.votekick_ban_minutes"), 1, 24 * 60);
 
+	/* (the player an OP since the last tick, the deciding vote coming first:
+	no kick) */
+	if (votekick_target_is_op())
+	{
+		distributed_send_notice("The vote to kick ended: that player is an OP");
+		votekick_end();
+		return;
+	}
 	if (votekick.kind == _network_vote_end_game)
 	{
 		snprintf(notice, sizeof(notice), "The vote to end the game passed (%d yes, %d no): the game ends",
@@ -923,6 +947,11 @@ static void votekick_host_request(
 			votekick_refuse(machine_index, "votekick: not against your own players");
 			return;
 		}
+		if (server_commands_machine_is_op(target_machine))
+		{
+			votekick_refuse(machine_index, "votekick: that player is an OP and cannot be voted out");
+			return;
+		}
 		votekick_voter_get(target_machine, &target);
 		target.target = TRUE;
 	}
@@ -1011,8 +1040,8 @@ static void votekick_host_request(
 	votekick_recount();
 	votekick_names(machine_index, names, sizeof(names));
 	votekick_subject(subject, sizeof(subject));
-	snprintf(notice, sizeof(notice), "%s started a vote to %s (%d needed): F1 or D-pad left votes yes, F2 or right no", names, subject,
-		votekick.needed);
+	snprintf(notice, sizeof(notice), "%s started a vote to %s (%d needed). In %d s, F1 or D-pad left votes yes, F2 or right no",
+		names, subject, votekick.needed, VOTE_CHOOSE_DELAY_SECONDS);
 	distributed_send_notice(notice);
 	error(_error_log, "vote: %s started by machine %ld (against machine %ld)", subject, machine_index, target_machine);
 	votekick_settle();
@@ -1078,6 +1107,13 @@ void network_votekick_host_tick(
 	}
 	if (!votekick.active)
 		return;
+	/* (the player an OP as it ran: over) */
+	if (votekick_target_is_op())
+	{
+		distributed_send_notice("The vote to kick ended: that player is an OP");
+		votekick_end();
+		return;
+	}
 	/* (the player left: the vote passes) */
 	if (!votekick_target_present())
 	{
@@ -1376,14 +1412,24 @@ boolean network_vote_end_game(
 	return votekick_send_request(_network_vote_end_game, NONE, _votekick_choice_yes);
 }
 
-boolean network_vote_choose(
+short network_vote_wait_seconds(
+	short seconds_left)
+{
+	return (short)MAX(0, seconds_left - (VOTE_SECONDS - VOTE_CHOOSE_DELAY_SECONDS));
+}
+
+char const *network_vote_choose(
 	boolean yes)
 {
 	struct network_votekick_status status;
 
 	if (!network_votekick_get_status(&status) || !status.may_vote || status.voted || status.voted_no)
-		return FALSE;
-	return votekick_send_request(status.kind, status.player_index, yes ? _votekick_choice_yes : _votekick_choice_no);
+		return "There is no vote you can vote in";
+	if (network_vote_wait_seconds(status.seconds_left))
+		return "Voting opens after two seconds. Try again.";
+	if (!votekick_send_request(status.kind, status.player_index, yes ? _votekick_choice_yes : _votekick_choice_no))
+		return "Could not send your vote";
+	return NULL;
 }
 
 /* ---------- the vote's box (hud.c) */
@@ -1436,6 +1482,7 @@ void network_votekick_draw(
 	wchar_t text[96];
 	wchar_t name[VOTEKICK_NAME_TEXT_SIZE + 1];
 	short rows = 4;
+	short wait;
 
 	if (local_player_index != local_player_get_next(NONE) || font_index == NONE || !network_votekick_get_status(&status) ||
 		ui_widgets_active() || cinematic_in_progress() || (hud_scripted_globals && !hud_scripted_globals->show_hud))
@@ -1482,6 +1529,7 @@ void network_votekick_draw(
 		usprintf(text, L"Vote: end the game");
 	}
 	votekick_draw_row(font_index, left, top, width, line_height, 0, text, 1.0f, 0.8f, 0.35f);
+	wait = network_vote_wait_seconds(status.seconds_left);
 	/* (the keys of what the player last used: the controller's D-pad, the
 	keyboard's F1 and F2, or the chat's words with the touch controls) */
 	{
@@ -1491,18 +1539,20 @@ void network_votekick_draw(
 		/* port (Mjolnir VR): the turning stick's up and down (xinput_sdl.c) */
 		if (halo_vr_active())
 		{
-			usprintf(text, L"Stick up     Yes: %d", status.votes);
+			usprintf(text, wait ? L"Yes: %d" : L"Stick up     Yes: %d", status.votes);
 			votekick_draw_row(font_index, left, top, width, line_height, 1, text, status.voted ? 0.5f : 0.45f,
 				status.voted ? 1.0f : 0.85f, 0.45f);
-			usprintf(text, L"Stick down   No: %d", status.no_votes);
+			usprintf(text, wait ? L"No: %d" : L"Stick down   No: %d", status.no_votes);
 		}
 		else
 #endif
 		{
-			usprintf(text, pad ? L"D-pad Left   Yes: %d" : touch ? L"!yes   Yes: %d" : L"F1   Yes: %d", status.votes);
+			usprintf(text, wait ? L"Yes: %d" : pad ? L"D-pad Left   Yes: %d" :
+				touch ? L"!yes   Yes: %d" : L"F1   Yes: %d", status.votes);
 			votekick_draw_row(font_index, left, top, width, line_height, 1, text, status.voted ? 0.5f : 0.45f,
 				status.voted ? 1.0f : 0.85f, 0.45f);
-			usprintf(text, pad ? L"D-pad Right  No: %d" : touch ? L"!no    No: %d" : L"F2   No: %d", status.no_votes);
+			usprintf(text, wait ? L"No: %d" : pad ? L"D-pad Right  No: %d" :
+				touch ? L"!no    No: %d" : L"F2   No: %d", status.no_votes);
 		}
 	}
 	votekick_draw_row(font_index, left, top, width, line_height, 2, text, status.voted_no ? 1.0f : 0.9f,
@@ -1511,6 +1561,8 @@ void network_votekick_draw(
 		usprintf(text, L"%d needed, %d s (you voted %s)", status.needed, status.seconds_left, status.voted ? L"yes" : L"no");
 	else if (!status.may_vote)
 		usprintf(text, L"%d needed, %d s (too new to vote)", status.needed, status.seconds_left);
+	else if (wait)
+		usprintf(text, L"%d needed, vote in %d s", status.needed, wait);
 	else
 		usprintf(text, L"%d needed, %d s left", status.needed, status.seconds_left);
 	votekick_draw_row(font_index, left, top, width, line_height, 3, text, 0.75f, 0.75f, 0.75f);

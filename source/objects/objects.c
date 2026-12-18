@@ -6,6 +6,7 @@ OBJECTS.C
 
 #include "cseries.h"
 #include "infection.h" /* port: port/linux/game/infection.c */
+#include "headhunter.h" /* port: port/linux/game/headhunter.c */
 #include "objects.h"
 #include "mcc_object_names.h" /* port: port/linux/game/mcc_object_names.c */
 #include "mcc_objects.h" /* port: port/linux/game/mcc_objects.c */
@@ -61,7 +62,7 @@ OBJECTS.C
 #include "units/units.h"
 #include "units/bipeds.h" /* port: vehicle riding */
 /* port: object_bounds_cache.c's */
-void object_bounds_cache_update(long object_index, real_point3d const *center, real radius);
+void object_bounds_cache_update(long object_index, short type, real_point3d const *center, real radius);
 /* port: port/linux/game/first_person_legs.c's */
 void first_person_legs_reset(void);
 
@@ -289,6 +290,13 @@ long cluster_get_next_collideable_object(
 	return cluster_partition_get_next_datum(
 		&collideable_object_cluster_partition,
 		reference_index);
+}
+
+/* port: (object_bounds_cache.c's lists of a cluster's objects) */
+unsigned long cluster_port_collideable_object_changes(
+	short cluster_index)
+{
+	return cluster_partition_port_cluster_changes(&collideable_object_cluster_partition, cluster_index);
 }
 
 short object_get_next_cluster(
@@ -1459,6 +1467,11 @@ void object_set_visibility(
 			object_connect_lights(object_index, TRUE, FALSE);
 		}
 	}
+	else if (!visible_flag && TEST_FLAG(object_header_get(object_index)->flags, _object_header_being_deleted_bit))
+	{
+		/* port: disconnect lights on model-less light objects when deleted */
+		object_connect_lights(object_index, TRUE, FALSE);
+	}
 
 	if (!visible_flag || object_definition->object.model.index!=NONE)
 	{
@@ -1980,9 +1993,11 @@ static void object_delete_initial_recursive(
 	network_objects.c's distributed_client_delete) */
 	if (game_engine_running() && object->object.type == _object_type_weapon && !network_objects_client_deleting())
 	{
-		/* port: (but an Infection zombie's skull: infection.c) */
+		/* port: (but an Infection zombie's skull: infection.c, or a
+		Headhunter skull on the ground: headhunter.c) */
 		match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 829,
-			!weapon_is_flag(object_index) || infection_can_delete_skull(object_index));
+			!weapon_is_flag(object_index) || infection_can_delete_skull(object_index) ||
+			headhunter_can_delete_skull(object_index));
 	}
 	
 	if (object->object.first_child_object_index!=NONE)
@@ -2002,6 +2017,7 @@ static void object_delete_initial_recursive(
 
 	object_set_visibility(object_index, FALSE);
 	object_name_list_delete(object_index);
+	light_delete_all_for_object(object_index);
 
 	return;
 }
@@ -3132,7 +3148,7 @@ void object_compute_node_matrices(
 		object->object.bounding_sphere_radius *= object->object.scale;
 	}
 	/* port: (and in the packed copy collision reads: object_bounds_cache.c) */
-	object_bounds_cache_update(object_index, &object->object.bounding_sphere_center, object->object.bounding_sphere_radius);
+	object_bounds_cache_update(object_index, object->object.type, &object->object.bounding_sphere_center, object->object.bounding_sphere_radius);
 
 	return;
 }
@@ -3521,6 +3537,8 @@ static void attachments_new(
 			if (attachment_index!=NONE)
 			{
 				SET_FLAG(object->object.flags, _object_has_attached_lights_bit, TRUE);
+				/* port: recompute attached light transforms when light-bearing objects move */
+				SET_FLAG(object->object.flags, _object_dynamic_lighting_recompute_bit, TRUE);
 			}
 			break;
 		case _object_attachment_type_looping_sound:
@@ -3596,6 +3614,14 @@ void object_set_position(
 	object_compute_node_matrices(object_index);
 	object_reconnect_to_map(object_index, NULL);
 
+	/* port: reconnect attached lights when moving objects */
+	if (TEST_FLAG(object->object.flags, _object_has_attached_lights_bit) &&
+		(!TEST_FLAG(object->object.flags, _object_invisible_bit) ||
+		 object_definition_get(object->definition_index)->object.model.index==NONE))
+	{
+		object_connect_lights(object_index, TRUE, TRUE);
+	}
+
 	return;
 }
 
@@ -3613,7 +3639,16 @@ void object_translate(
 
 	object_disconnect_from_map(object_index);
 	object->object.position = *new_position;
+	object_compute_node_matrices(object_index);
 	object_reconnect_to_map(object_index, new_location);
+
+	/* port: reconnect attached lights when translating objects */
+	if (TEST_FLAG(object->object.flags, _object_has_attached_lights_bit) &&
+		(!TEST_FLAG(object->object.flags, _object_invisible_bit) ||
+		 object_definition_get(object->definition_index)->object.model.index==NONE))
+	{
+		object_connect_lights(object_index, TRUE, TRUE);
+	}
 
 	return;
 }
@@ -4063,6 +4098,7 @@ static boolean object_update(
 		object_compute_change_colors(object_index);
 
 		if (
+			!TEST_FLAG(header->flags, _object_header_being_deleted_bit) &&
 			TEST_FLAG(object->object.flags, _object_dynamic_lighting_recompute_bit) &&
 			(
 				!TEST_FLAG(object->object.flags, _object_invisible_bit) ||
@@ -4141,6 +4177,9 @@ long object_new_from_scenario(
 
 			if (definition_index!=NONE)
 			{
+				/* port: suppress stock scenario objects deleted or cleared by a Forge sidecar */
+				if (forge_sidecar_should_skip_scenario_object(scenario_object, palette))
+					return NONE;
 				object_placement_data_new(&placement_data, definition_index, NONE);
 				placement_data.position = scenario_object->position;
 				vectors3d_from_euler_angles3d(
@@ -4760,7 +4799,12 @@ static void object_connect_lights(
 	boolean disconnect,
 	boolean reconnect)
 {
+	struct object_header_datum *header = object_header_get(object_index);
 	struct object_datum *object = object_get(object_index);
+
+	/* port: do not reconnect lights for an object already marked for deletion */
+	if (header && TEST_FLAG(header->flags, _object_header_being_deleted_bit))
+		reconnect = FALSE;
 
 	if (TEST_FLAG(object->object.flags, _object_has_attached_lights_bit))
 	{
@@ -5251,6 +5295,9 @@ static void attachments_delete(
 			}
 		}
 	}
+
+	/* port: also delete any unattached lights owned by this object */
+	light_delete_all_for_object(object_index);
 
 	return;
 }

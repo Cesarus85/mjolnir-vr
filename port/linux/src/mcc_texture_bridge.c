@@ -17,6 +17,10 @@ struct mcc_gpu_texture {
     void const *pixels;
     unsigned long bytes;
     GLuint texture;
+#ifndef HALO_GLES
+    GLuint shadow_mask;
+    BOOL mask_checked;
+#endif
     D3DCOLOR palette[256];
     BOOL palette_present;
     GLenum target;
@@ -128,6 +132,7 @@ static void *mcc_texture_register(void const *bitmap,unsigned long format,
     entry->next=mcc_gpu_textures[bucket];mcc_gpu_textures[bucket]=entry;
     bucket=mcc_texture_bucket(entry->header);
     entry->hardware_next=mcc_gpu_hardware[bucket];mcc_gpu_hardware[bucket]=entry;
+    xgpu_texture_lookups_changed();
     return entry->header;
 }
 
@@ -166,7 +171,7 @@ BOOL xgpu_mcc_texture_get(DWORD const *resource,D3DCOLOR const *palette,
         if (entry->hud_asset>=0 && config_boolean("display.high_res_hud")) {
             GLuint replacement=hud_hires_override_texture(entry->hud_asset,&description->levels);
             if (replacement) {
-                description->hires=TRUE;*texture=replacement;
+                description->hires=TRUE;description->base_opaque=FALSE;*texture=replacement;
                 return TRUE;
             }
             /* Allocation/upload failure retains the original descriptor. */
@@ -189,15 +194,49 @@ BOOL xgpu_mcc_texture_get(DWORD const *resource,D3DCOLOR const *palette,
             }
             else if (created) {glDeleteTextures(1,&created);xgpu_gl_state_invalidate();}
         }
+        description->base_opaque=entry->texture && entry->description.base_opaque;
         *texture=entry->texture;
         return TRUE;
     }
     return FALSE;
 }
 
+#ifndef HALO_GLES
+/* Only allocate a second copy for cutouts actually used by models. Limit
+ * the extra base-level storage across all immutable textures on this map. */
+static unsigned long shadow_mask_bytes;
+
+GLuint xgpu_mcc_shadow_mask(DWORD const *resource, GLuint texture)
+{
+    struct mcc_gpu_texture *entry;
+    for (entry=mcc_gpu_hardware[mcc_texture_bucket(resource)];entry;entry=entry->hardware_next) {
+        unsigned long bytes;
+        if (entry->header!=resource) continue;
+        if (!texture || entry->texture!=texture || entry->target!=GL_TEXTURE_2D ||
+            entry->description.format!=D3DFMT_A8R8G8B8 || entry->description.hires) break;
+        if (!entry->mask_checked) {
+            entry->mask_checked=TRUE;
+            bytes=entry->description.width*entry->description.height;
+            if (bytes<=16*1024*1024-shadow_mask_bytes) {
+                entry->shadow_mask=xgpu_upload_shadow_mask(&entry->description,entry->pixels,entry->bytes);
+                if (entry->shadow_mask) shadow_mask_bytes+=bytes;
+            }
+        }
+        if (entry->shadow_mask) return entry->shadow_mask;
+        break;
+    }
+    return texture;
+}
+#endif
+
 void mcc_texture_bridge_dispose(void)
 {
     unsigned long bucket;
+#ifndef HALO_GLES
+    xgpu_mcc_decode_dispose();
+    shadow_mask_bytes=0;
+#endif
+    xgpu_texture_lookups_changed();
     memset(mcc_gpu_hardware,0,sizeof(mcc_gpu_hardware));
     for (bucket=0;bucket<MCC_TEXTURE_BUCKETS;bucket++) {
         struct mcc_gpu_texture *entry=mcc_gpu_textures[bucket];
@@ -205,6 +244,9 @@ void mcc_texture_bridge_dispose(void)
         while (entry) {
             struct mcc_gpu_texture *next=entry->next;
             xgpu_mcc_texture_unbind(entry->header);
+#ifndef HALO_GLES
+            if (entry->shadow_mask) glDeleteTextures(1,&entry->shadow_mask);
+#endif
             if (entry->texture) {glDeleteTextures(1,&entry->texture);xgpu_gl_state_invalidate();}
             free(entry);entry=next;
         }
@@ -216,7 +258,7 @@ unsigned long mcc_texture_bridge_prepare(void const *bitmap, unsigned long budge
 #ifndef HALO_GLES
     struct mcc_gpu_texture *entry;
     for (entry=mcc_gpu_textures[mcc_texture_bucket(bitmap)];entry;entry=entry->next) {
-        struct xgpu_texture_description const *description=&entry->description;
+        struct xgpu_texture_description *description=&entry->description;
         unsigned long long estimate=0;
         unsigned long width,height,depth,level;
         GLuint created=0;

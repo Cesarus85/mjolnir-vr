@@ -5821,6 +5821,7 @@ if (custom_edition_menu_widget(widget) && definition->child_count != 1)
 			return FALSE;
 		}
 	}
+	forge_sidecar_clear_selection(); /* port: this menu also replaces the local map selection */
 	main_set_multiplayer_map_name(map_name);
 	game_engine_override_map_name(map_name);
 	{
@@ -6088,6 +6089,8 @@ boolean ui_widget_port_multiplayer_map_choose(
 			return FALSE;
 		}
 	}
+	/* port: a new selection replaces the previous Forge variant, even on the same base */
+	forge_sidecar_clear_selection();
 	main_set_multiplayer_map_name(map_name);
 	game_engine_override_map_name(map_name);
 	if (server)
@@ -6210,6 +6213,7 @@ boolean ui_widget_port_join(
 	struct widget_instance *widget,
 	void *advertised_game,
 	char const *lobby_name,
+	unsigned long direct_address, /* port: the IP entered in the LAN browser, or zero */
 	boolean *widget_deleted)
 {
 	byte *server = advertised_game;
@@ -6231,6 +6235,9 @@ boolean ui_widget_port_join(
 		return FALSE;
 	}
 	transport_client_start(server + 0x18, server + 8, server, 0x141E, &address);
+	/* port: the host may advertise an address that is not on the VPN */
+	if (direct_address)
+		address.address.long_words[0] = direct_address;
 	if (!address.address.long_words[0] || !address.port)
 	{
 		error(2, "attempted to join a network game with a bogus address");

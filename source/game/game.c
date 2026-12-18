@@ -175,6 +175,7 @@ struct game_options;
 #include "saved games/game_state.h"
 #include "saved games/saved_game_files.h"
 #include "scenario/scenario.h"
+#include "modern_shadows.h" /* port: latch desktop shadow mode at actual map boundaries */
 #include "shaders/shaders.h"
 #include "sound/game_sound.h"
 #include "sound/sound_classes.h"
@@ -186,6 +187,7 @@ struct game_options;
 #include "network_coop.h" /* port: port/linux/game/network_coop.c */
 #include "firefight.h" /* port: port/linux/game/firefight.c */
 #include "mcc_loading.h" /* port: port/linux/game/mcc_loading.c */
+#include "map_loading.h" /* port: port/linux/game/map_loading.c */
 #ifdef HALO_PROFILE
 #include "profile_console.h" /* port: port/linux/game/profile_console.c */
 #endif
@@ -392,7 +394,11 @@ void game_tick(
 	if (firefight_active())
 		firefight_update();
 	else if (!(network_game_distributed_client() && network_coop_active()))
+	{
 		profile_scope(game_tick_hs_section, hs_update();)
+		/* port: what they set of the game's rules a client keeps (cheats.c) */
+		cheats_network_client_scripts_ran();
+	}
 	profile_scope(game_tick_recorded_animations_section, recorded_animations_update();)
 	profile_scope(game_tick_objects_section, objects_update();)
 	profile_scope(game_tick_players_after_section, players_update_after_game();)
@@ -644,14 +650,21 @@ boolean game_load(
 		game_options_verify(options));
 
 	random_seed_debug_log(TRUE);
+	render_prepare_end(); /* port: clear recipes even when the next load fails */
 	mcc_loading_begin(options->map_name); /* port: no-op for Xbox/CE loads */
 	csmemcpy(&game_globals->options, options, sizeof(*options));
 	if (scenario_load(options->map_name))
 	{
 		game_globals->map_loaded = TRUE;
+		modern_shadows_map_loaded(!game_time_menu_scene()); /* port: next-map shadow preference */
+		render_prepare_map(options->map_name); /* port: optional map-scoped shader preparation */
+		texture_prepare_map(); /* port: optional bounded Xbox/CE texture preparation */
 	}
 
-	mcc_loading_end(game_globals->map_loaded); /* port: includes failed MCC loads */
+	mcc_loading_end(); /* port: MCC network pulses end with conversion */
+	/* port: an initial shadow pass keeps the same loading screen through object placement */
+	if (!game_globals->map_loaded || !modern_shadows_enabled())
+		map_loading_end(game_globals->map_loaded);
 	return game_globals->map_loaded;
 }
 
@@ -708,6 +721,8 @@ void game_initialize_for_new_map(
 	game_sound_initialize_for_new_map();
 	weather_particle_systems_initialize_for_new_map();
 	point_physics_initialize_for_new_map();
+	/* port: install local Forge placements before the gametype takes its flag and spawn locations */
+	forge_sidecar_prepare_map(game_globals->options.map_name);
 	game_engine_initialize_for_new_map();
 	game_statistics_start();
 	update_server_new();
@@ -731,6 +746,8 @@ void game_initialize_for_new_map(
 	network_objects_placed();
 	firefight_initialize_for_new_map(); /* port: port/linux/game/firefight.c */
 	ui_widgets_safe_to_load(TRUE);
+	material_prepare_map(); /* port: select optional material shaders before gameplay */
+	map_loading_end(TRUE); /* port: release initial loading feedback before players enter */
 
 	return;
 }
@@ -749,7 +766,7 @@ boolean game_map_loading_in_progress(
 	struct game_runtime_globals_prefix *globals = game_globals;
 
 	if (progress)
-		*progress = globals->loading_progress;
+		*progress = map_loading_conversion_fraction(globals->loading_progress); /* port: the copy's share of the bar */
 
 	return globals->map_load_in_progress;
 }
@@ -757,6 +774,7 @@ boolean game_map_loading_in_progress(
 void game_unload(
 	void)
 {
+	render_prepare_end(); /* port: save observed recipes and release unused prepared programs */
 	if (cache_files_precache_in_progress())
 	{
 		long map_status;
@@ -780,6 +798,7 @@ void game_unload(
 
 	if (game_globals->map_loaded)
 	{
+		modern_shadows_map_loaded(FALSE); /* port: discard the map-scoped shadow preference */
 		scenario_unload();
 		random_seed_debug_log(FALSE);
 		game_globals->map_loaded = FALSE;
@@ -791,6 +810,7 @@ void game_unload(
 void game_dispose(
 	void)
 {
+	render_prepare_end(); /* port: release optional preparation before renderer shutdown */
 	recorded_animations_dispose();
 	cinematic_dispose();
 	hs_dispose();
@@ -874,6 +894,7 @@ void game_precache_new_map(
 		if (blocking)
 		{
 			struct game_runtime_globals_prefix *globals = game_globals;
+			boolean shadow_loading; /* port: carry this copy's screen into the initial shadow pass */
 
 			globals->map_load_in_progress = TRUE;
 			globals->loading_progress = 0.0f;
@@ -883,7 +904,10 @@ void game_precache_new_map(
 				cache_files_precache_in_progress() &&
 					cache_files_precache_is_copying_map(map_name));
 			ui_widget_load_progress_widget();
-			progress_bar_begin(global_scenario_index != NONE);
+			shadow_loading = modern_shadows_requested_mode() &&
+				map_loading_begin(global_scenario_index != NONE, TRUE);
+			if (!shadow_loading)
+				progress_bar_begin(global_scenario_index != NONE);
 			do
 			{
 				map_status = cache_files_precache_map_status(
@@ -894,7 +918,10 @@ void game_precache_new_map(
 			}
 			while (!map_status);
 
-			progress_bar_end();
+			if (!shadow_loading)
+				progress_bar_end();
+			else if (map_status == _cached_map_file_failed)
+				map_loading_end(FALSE);
 			ui_widgets_close_all();
 			if (map_status == _cached_map_file_failed)
 				display_error_damaged_media();
@@ -963,6 +990,8 @@ void game_dispose_from_old_map(
 	game_allegiance_dispose_from_old_map();
 	update_server_delete();
 	game_engine_dispose_from_old_map();
+	/* port: release the local variant after the gametype has finished with its placements */
+	forge_sidecar_dispose_map();
 	scenario_dispose_from_old_map();
 	game_time_dispose_from_old_map();
 	ui_widgets_close_all();

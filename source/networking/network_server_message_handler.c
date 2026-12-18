@@ -260,6 +260,7 @@ symbols in this file:
 #include "networking/network_connection.h"
 #include "networking/network_game_globals.h"
 #include "networking/network_game_manager.h"
+#include "network_preview.h" /* port: port/linux/game/network_preview.c */
 #include "mcc_identity.h" /* port: attach MCC content identity to host settings */
 #include "networking/network_game_protocol.h"
 #include "networking/network_messages.h"
@@ -282,10 +283,10 @@ void mcc_share_game_handle_message(long machine_index, word const *message, word
 /* port: port/linux/game/mcc_cache.c's (a level of an MCC map) and
 port/linux/src/p2p_lobby.c's (the network version advertised) */
 boolean mcc_level_name(char const *name);
-unsigned int network_version_advertised(int mcc);
 #include "mcc_load_network.h" /* port: MCC send-only loading progress */
 #include "mcc_admission.h" /* port: MCC validation before players and precaching */
 #include "mcc_ui_teams.h" /* port: port/linux/game/mcc_ui_teams.c */
+#include "network_lobby.h" /* port: port/linux/game/network_lobby.c */
 boolean network_map_vote_handles_message(word const *message, word size);
 void network_map_vote_handle_message(long machine_index, word const *message, word size, boolean from_stream);
 void map_share_handle_message(long machine_index, word const *message, word size, boolean from_stream);
@@ -1194,6 +1195,43 @@ boolean network_game_server_send_game_data_pregame(
 	return network_game_server_flush_game_data_pregame(server);
 }
 
+/* port: before a round accept chat and lobby replies from a joined
+machine's reliable stream. At the carnage report accept only chat. */
+static void network_game_server_handle_distributed_stream(
+	struct network_game_server *server,
+	struct network_game_server_client_machine *machine,
+	word const *message,
+	word size)
+{
+	long machine_index;
+	word state;
+
+	if (!network_game_server_client_machine_is_joined_to_game(server, machine))
+		return;
+	state = network_game_server_get_state(server, NULL);
+	if (network_lobby_handles_message(message, size))
+	{
+		/* port: drop a reply arriving after the lobby closes */
+		if (state != _network_game_server_state_pregame)
+			return;
+	}
+	else if (state == _network_game_server_state_pregame)
+	{
+		if (!network_chat_is_client_line(message, size, TRUE))
+			return;
+	}
+	else
+	{
+		if (!network_game_server_client_machine_is_loaded(server, machine))
+			return;
+		if (state != _network_game_server_state_ingame &&
+			(state != _network_game_server_state_postgame || !network_chat_is_client_line(message, size, FALSE)))
+			return;
+	}
+	if (network_game_server_get_client_machine(server, machine, &machine_index))
+		network_distributed_handle_stream_message(machine_index, message, size);
+}
+
 boolean network_game_server_handle_client_message(
 	struct network_game_server *server,
 	struct network_game_server_client_machine *machine,
@@ -1500,18 +1538,8 @@ boolean network_game_server_handle_client_message(
 					}
 					break;
 				}
-				/* (in game, from a machine that has loaded it, as a datagram
-				is: else dropped) */
-				if (network_game_server_client_machine_is_joined_to_game(server, machine) &&
-					network_game_server_get_state(server, NULL) == _network_game_server_state_ingame &&
-					network_game_server_client_machine_is_loaded(server, machine))
-				{
-					long machine_index;
-
-					network_game_server_get_client_machine(server, machine, &machine_index);
-					/* (port: from its stream, which only it can send on) */
-					network_distributed_handle_stream_message(machine_index, message, message_buffer_size);
-				}
+				/* port: the round's messages and chat between rounds */
+				network_game_server_handle_distributed_stream(server, machine, message, message_buffer_size);
 				break;
 
 			case _message_type_error:
@@ -1616,6 +1644,13 @@ boolean network_game_server_handle_datagram(
 								network_event("failed to decode a message_client_broadcast_game_search packet");
 							}
 						}
+						break;
+
+					/* port: the menu's read-only, pre-join roster */
+					case _message_client_preview:
+						if (network_game_should_accept_remote_connections() && network_game_server_playing(server) &&
+							network_game_server_accepts_late_joins(server))
+							network_preview_respond(server, source_address, message, GET_MESSAGE_SIZE(*message));
 						break;
 
 					case _message_client_ping:
@@ -1875,13 +1910,14 @@ static boolean network_game_server_handle_message_client_broadcast_game_search(
 			lockstep netcode older builds had: network_client_manager.c):
 			the version advertised, network.advertise_version's */
 			{
-				unsigned int version = network_version_advertised(mcc_level_name(game->map.name));
+				unsigned int version = network_game_server_advertised_version(server);
 
 				advertisement.reserved[HALO_PORT_ADVERTISED_VERSION_OFFSET] = (byte)(version & 0xFF);
 				advertisement.reserved[HALO_PORT_ADVERTISED_VERSION_OFFSET + 1] = (byte)(version >> 8);
 			}
-			advertisement.reserved[HALO_PORT_ADVERTISED_FLAGS_OFFSET] =
-				HALO_PORT_ADVERTISED_DISTRIBUTED_FLAG;
+			/* port: advertise preview support independently of the browser version */
+			advertisement.reserved[HALO_PORT_ADVERTISED_FLAGS_OFFSET] = HALO_PORT_ADVERTISED_DISTRIBUTED_FLAG |
+				HALO_PORT_ADVERTISED_CAPABILITIES_FLAG | HALO_PORT_ADVERTISED_PREVIEW_FLAG;
 			if (network_game_server_get_state(server, NULL) != _network_game_server_state_pregame ||
 				network_game_server_game_is_loading(server))
 			{
@@ -2076,7 +2112,7 @@ static boolean network_game_server_handle_message_client_join_game_request(
 				struct network_game const *joined = network_game_server_get_game(server);
 				boolean mcc = joined && mcc_level_name(joined->map.name);
 
-				if (!HALO_PORT_NETWORK_VERSION_PLAYS(join_game_request.network_version, mcc))
+				if (!HALO_PORT_NETWORK_VERSION_PLAYS(HALO_PORT_JOIN_VERSION(join_game_request.network_version), mcc))
 				{
 					network_event("join requires OpenCE network version %u to %u (client %u)",
 						mcc ? HALO_PORT_NETWORK_VERSION_OLDEST_MCC : HALO_PORT_NETWORK_VERSION_OLDEST,
@@ -2128,15 +2164,22 @@ static boolean network_game_server_handle_message_client_join_game_request(
 					on a PC refused machines. port: a dedicated server's word
 					filter refuses one whose player's name it keeps out,
 					network_chat.c) */
-					boolean name_refused = network_chat_name_blocked(machine_name, MAXIMUM_MACHINE_NAME_LENGTH);
+					boolean refused = network_chat_name_blocked(machine_name, MAXIMUM_MACHINE_NAME_LENGTH);
 
-					if (name_refused)
+					if (refused)
 					{
 						network_event("refusing a machine @%s: its name has words the server's filter keeps out",
 							transport_address_to_string(&source_address));
 						network_game_server_refuse_with(_rejection_code_name_refused);
 					}
-					if (!name_refused && network_game_server_accept_client_machine_into_game(server, server_client_machine))
+					/* port: direct joins and late arrivals bypass the browser. */
+					else if (!(join_game_request.network_version & HALO_PORT_JOIN_ENEMY_ENTRY) &&
+						network_game_server_requires_enemy_entry(server))
+					{
+						network_game_server_refuse_with(_rejection_code_version_too_old);
+						refused = TRUE;
+					}
+					if (!refused && network_game_server_accept_client_machine_into_game(server, server_client_machine))
 					{
 						struct message_server_machine_accepted acceptance;
 						struct network_message *reply;
@@ -2147,6 +2190,8 @@ static boolean network_game_server_handle_message_client_join_game_request(
 							server,
 							server_client_machine,
 							&machine_index);
+						/* port: retain only this admission's negotiated features */
+						network_game_server_set_features(machine_index, join_game_request.network_version);
 						network_game_server_get_game(server);
 
 						match_assert(

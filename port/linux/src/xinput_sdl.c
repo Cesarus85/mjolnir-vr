@@ -42,7 +42,8 @@ drive the controller.
 #include "port_config.h"
 #include "halo_vr.h"
 #include "touch_input.h"
-/* port/linux/game/network_aim_assist.c */
+#include "dualsense.h"
+/* port/linux/game/network_host_policy.c */
 extern unsigned char network_aim_assist_block_mouse(void);
 #include "halo_keyboard.h"
 #include "keyboard_prompts.h"
@@ -73,6 +74,7 @@ extern unsigned char network_vote_pad_open(void);
 /* port/linux/game/menu_functions.c: two or more players on this machine
 (co-op, or split screen in a network game) */
 extern unsigned char pc_menu_split_players(void);
+extern unsigned char ui_widget_map_selection_active(void);
 /* port/linux/game/network_test.c: the game's time in seconds while one runs,
 else -1 */
 extern double network_test_game_seconds(void);
@@ -639,7 +641,17 @@ static void keyboard_gamepad(const struct platform_input_state *input, XINPUT_GA
 	/* the system back key (gesture or button) backs out of menus */
 	pad->bAnalogButtons[XINPUT_GAMEPAD_B] |= analog(k[SDL_SCANCODE_AC_BACK]);
 #endif
-	pad->bAnalogButtons[XINPUT_GAMEPAD_X] |= analog(k[SDL_SCANCODE_DELETE] || k[SDL_SCANCODE_E]);
+	pad->bAnalogButtons[XINPUT_GAMEPAD_X] |= analog(k[SDL_SCANCODE_DELETE]);
+	if ((k[SDL_SCANCODE_Q] || k[SDL_SCANCODE_E] || k[SDL_SCANCODE_Z] || k[SDL_SCANCODE_C]) &&
+		ui_widget_map_selection_active())
+	{
+		pad->bAnalogButtons[XINPUT_GAMEPAD_WHITE] |= analog(k[SDL_SCANCODE_Q]);
+		pad->bAnalogButtons[XINPUT_GAMEPAD_BLACK] |= analog(k[SDL_SCANCODE_E]);
+		pad->bAnalogButtons[XINPUT_GAMEPAD_LEFT_TRIGGER] |= analog(k[SDL_SCANCODE_Z]);
+		pad->bAnalogButtons[XINPUT_GAMEPAD_RIGHT_TRIGGER] |= analog(k[SDL_SCANCODE_C]);
+	}
+	else
+		pad->bAnalogButtons[XINPUT_GAMEPAD_X] |= analog(k[SDL_SCANCODE_E]);
 	pad->bAnalogButtons[XINPUT_GAMEPAD_Y] |= analog(k[SDL_SCANCODE_TAB]);
 }
 
@@ -707,6 +719,9 @@ static const struct
 static int bindings[NUMBER_OF_HALO_KEYBOARD_ACTIONS][MAXIMUM_BINDINGS];
 static unsigned long bindings_read_at = (unsigned long)-1;
 static unsigned long keyboard_actions_held;
+/* (the menus) the text chat's keys held, which the menus do not read
+(halo_keyboard_menu_chat_actions) */
+static unsigned long keyboard_menu_chat_held;
 
 /* (the C library's case: SDL's string functions are not the Android
 guest's) */
@@ -908,6 +923,16 @@ static void keyboard_controls(unsigned long held, XINPUT_GAMEPAD *pad)
 unsigned long halo_keyboard_actions(short controller_index)
 {
 	return controller_index == 0 ? keyboard_actions_held : 0;
+}
+
+unsigned long halo_keyboard_menu_chat_actions(void)
+{
+	return keyboard_menu_chat_held;
+}
+
+int halo_menu_text_typing(void)
+{
+	return text_typing != FALSE;
 }
 
 int halo_push_to_talk_held(void)
@@ -1968,6 +1993,10 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 			pthread_mutex_unlock(&mouse_lock);
 		}
 		keyboard_screenshot(held);
+		/* (the text chat's keys in the menus: a network game's lobby and its
+		carnage report, network_chat.c; not while a text field types) */
+		keyboard_menu_chat_held = input.menus && !text_typing ?
+			held & ((1UL << HALO_KEYBOARD_CHAT) | (1UL << HALO_KEYBOARD_TEAM_CHAT)) : 0;
 		if (!console_active)
 		{
 			if (input.menus)
@@ -2057,6 +2086,10 @@ DWORD WINAPI XInputSetState(HANDLE device, PXINPUT_FEEDBACK feedback)
 		touch_input_rumble(feedback->Rumble.wLeftMotorSpeed, feedback->Rumble.wRightMotorSpeed);
 #endif
 	count = sdl_gamepads(gamepads);
+	/* (a DualSense's adaptive triggers: which pad this port has, and the
+	motors, after which the triggers are sent again: dualsense.c) */
+	dualsense_port(port, port_gamepad(gamepads, count, port), feedback->Rumble.wLeftMotorSpeed,
+		feedback->Rumble.wRightMotorSpeed);
 	if (port_gamepad(gamepads, count, port))
 	{
 		/* the game refreshes the motors every frame; rumble a little longer

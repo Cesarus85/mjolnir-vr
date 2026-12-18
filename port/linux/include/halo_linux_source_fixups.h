@@ -7,6 +7,9 @@ The port's functions that the game's sources call, declared for them.
 #ifndef __HALO_LINUX_SOURCE_FIXUPS_H
 #define __HALO_LINUX_SOURCE_FIXUPS_H
 
+/* port: port/linux/game/modern_shadows.c */
+#include "modern_shadows.h"
+
 /* Discard measured listener motion at camera cuts and lifecycle boundaries
 (source/sound/sound_manager.c). NONE resets every local listener. */
 void sound_listener_motion_reset(short local_player_index);
@@ -66,6 +69,8 @@ void halo_custom_edition_texels_channels(const void *texels, unsigned char chann
 void halo_custom_edition_texels_register(const void *texels, unsigned char channel_order, int normalized);
 void halo_custom_edition_texels_forget(void);
 void halo_custom_edition_hud_meter(int active);
+/* Scope mod pictures to this view's HUD draws (port/linux/src/d3d8_gl.c). */
+void halo_mod_hud_draw(int active);
 /* whether a Halo Custom Edition map's multiplayer vehicles are chosen by
 their placements' spawn flags, as in retail Halo, and whether a vehicle
 placement is placed in the running game
@@ -84,6 +89,23 @@ long halo_screen_commit(void);
 /* the shadow maps' pixels for each of their 128 texels each way, a power of
 two (display.shadow_resolution) */
 long halo_shadow_map_scale(void);
+/* the next shadow's maps sized for its object, diameter pixels across in
+the 480-line screen (render_objects.c), up to display.shadow_resolution */
+void halo_shadow_map_size(float diameter);
+/* a larger shadow map's blur from the primary map's surface into the
+secondary's (rasterizer_xbox_shadows.c): FALSE where the game's passes
+must draw it */
+int halo_shadow_map_blur(const void *source, const void *destination);
+/* the shadow whose maps are drawn or read next: its scale, and its slot of
+a batch's maps of the slotted surface (rasterizer_xbox_shadows.c) */
+void halo_shadow_map_select(long scale, long slot, const void *slotted);
+/* how many slots of the blurred map past the first fit in bytes of the GPU's
+memory, at display.shadow_resolution (rasterizer_xbox_shadows.c) */
+long halo_shadow_map_slots(unsigned long bytes);
+/* display.shadow_map_reuse: small shadows' kept maps reused (render_objects.c) */
+int halo_shadow_map_reuse(void);
+/* how many times the slots past the first were freed, with what they held */
+unsigned long halo_shadow_map_slots_freed(void);
 /* how many times a model's size in the 480-line screen's pixels to measure
 it at (display.model_detail, source/models/models.c): level nonzero, to
 choose its level of detail, otherwise whether it is drawn */
@@ -108,6 +130,12 @@ own controller's alone */
 struct widget_instance;
 unsigned char pc_menu_screen_reads_every_controller(struct widget_instance const *widget);
 unsigned char pc_menu_screen_routes_by_controller(struct widget_instance const *widget);
+/* a join can replace the screen before the widget tree is walked */
+unsigned char pc_menu_join_update(struct widget_instance *screen);
+/* the roster and ballot handle scrolling before the menu tabs between buttons */
+unsigned char pc_menu_browser_star_click(struct widget_instance *widget, short x);
+unsigned char pc_menu_lobby_scroll(struct widget_instance *screen, short x, short y, short steps);
+unsigned char pc_menu_map_vote_scroll(struct widget_instance *widget, long steps);
 /* names a model lighting vertex program, whose draws can be lit for each
 pixel (port/linux/src/d3d8_gl.c, display.per_pixel_lighting) */
 void halo_vertex_shader_lighting(unsigned long handle);
@@ -119,6 +147,8 @@ with last time made ready; and as it goes, its list of them kept
 (port/linux/src/xgpu_program_cache.c, the Android app's) */
 void halo_shader_programs_map_loaded(char const *map_name);
 void halo_shader_programs_map_disposed(void);
+int halo_screen_bloom_active(void);
+void halo_screen_bloom(short x0, short y0, short x1, short y1);
 /* display.hdr's tone mapping of a window's 3D view, before its
 anti-aliasing (source/render/render.c) */
 void halo_screen_tone_map(short x0, short y0, short x1, short y1);
@@ -149,5 +179,26 @@ short halo_stick_dead_range(short stick);
 middle button, R and F are held, and the wheel's notches since the last call
 (port/linux/src/xinput_sdl.c) */
 int halo_linux_debug_camera_input(int *middle, int *up, int *down, float *wheel);
+
+/* port/linux/src/shader_prepare.c, through the active GL backend. */
+void render_prepare_map(char const *name);
+void render_prepare_end(void);
+/* port/linux/game/texture_prepare.c: bounded Xbox/CE preparation, default off. */
+void texture_prepare_map(void);
+int render_prepare_texture(void const *header);
+/* port/linux/game/material_prepare.c: optional loading-only shader selection. */
+#include "../game/material_prepare.h"
+/* Read-only Forge sidecar runtime playback (port/linux/game/forge_sidecar.c). */
+struct tag_block;
+int forge_sidecar_uses_team_starts(void);
+void forge_sidecar_prepare_map(char const *map_name);
+void forge_sidecar_dispose_map(void);
+void forge_sidecar_clear_selection(void);
+void forge_sidecar_tick(void);
+int forge_sidecar_should_skip_scenario_object(
+	struct scenario_object_datum const *scenario_object,
+	struct tag_block const *palette);
+int forge_sidecar_should_skip_netgame_equipment_spawn(
+	long equipment_block_index);
 
 #endif

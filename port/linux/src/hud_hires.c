@@ -19,13 +19,18 @@ configure_sampler), as they are larger than they appear.
 
 The embedded PNGs are the ones tools/hud_assets.py, title_assets.py and
 button_assets.py write. A menus folder's PNGs can be anyone's. Only 8-bit
-RGBA, non-interlaced PNGs are read, with their data inflated by the port's
+RGB/RGBA, non-interlaced PNGs are read, with their data inflated by the port's
 zlib (port/third_party/zlib).
 */
 
 #include "hud_hires.h"
 #include "platform.h"
+#include "png_decode.h"
 #include "port_config.h"
+#include "port_mods.h"
+#ifdef HALO_ANDROID
+#include "../game/android_ce_texture_cache.h"
+#endif
 #include "xgpu.h"
 
 #include "zlib_prefixed.h"
@@ -39,6 +44,8 @@ zlib (port/third_party/zlib).
 
 /* the game's (port/linux/game/hud_hires_tags.c) */
 long hud_hires_asset_at(unsigned long address, long width, long height);
+/* (port/linux/game/mod_bitmaps.c) */
+long mod_bitmaps_hires_file_at(unsigned long address);
 long hud_hires_asset_stock_custom_edition(unsigned long address, long width, long height, long asset);
 
 /* Include every embedded HUD and button style, including stick frames. */
@@ -299,6 +306,8 @@ void hud_hires_register_placeholder(long asset, const unsigned long *texture)
 {
 	long index;
 
+	/* (the placeholder's lookups give the texture drawn for it from now on) */
+	xgpu_texture_lookups_changed();
 	for (index = 0; index < placeholder_count && placeholders[index].asset != asset; index++)
 		;
 	if (texture && index == placeholder_count && placeholder_count < MAXIMUM_PLACEHOLDERS)
@@ -350,50 +359,64 @@ static unsigned char *upscale_pixels(const unsigned char *bgra, unsigned long wi
 	unsigned long maximum)
 {
 	unsigned char *out;
-	unsigned long x, y, channel;
+	float weights[4][4];
+	long phase, ix, y;
 
 	if (!bgra || !width || !height || width > maximum || height > maximum)
 		return NULL;
 	out = malloc(width * height * 16 * 4);
 	if (!out)
 		return NULL;
-	for (y = 0; y < height * 4; y++)
+	/* At 4x, the offsets from a source centre repeat every four pixels.
+	 * The first output centre is 3/8 of a texel before the first source
+	 * centre, halfway through the group starting at source index -1. */
+	for (phase = 0; phase < 4; phase++)
+		upscale_weights((phase + 0.5f) * 0.25f, weights[phase]);
+	for (y = 0; y < (long)height * 4; y++)
 	{
-		float sy = (y + 0.5f) * 0.25f - 0.5f, wy[4];
-		long iy = (long)sy;
+		long iy = (y + 2) / 4 - 1;
+		const float *wy = weights[(y + 2) & 3];
 
-		if (sy < iy) iy--;
-		upscale_weights(sy - iy, wy);
-		for (x = 0; x < width * 4; x++)
+		/* Keep the same order of additions for each of the four pixels
+		 * sharing these 16 texels, so the last bit rounds the same way. */
+		for (ix = -1; ix < (long)width; ix++)
 		{
-			float sx = (x + 0.5f) * 0.25f - 0.5f, wx[4];
-			long ix = (long)sx;
+			float sums[4][4] = {{0}};
+			long row, column, channel;
 
-			if (sx < ix) ix--;
-			upscale_weights(sx - ix, wx);
-			for (channel = 0; channel < 4; channel++)
+			for (row = 0; row < 4; row++)
 			{
-				float value = 0.0f;
-				long row, column;
-				unsigned long source_channel = channel == 0 ? 2 : channel == 2 ? 0 : channel;
+				long py = iy + row - 1;
 
-				for (row = 0; row < 4; row++)
+				if (py < 0) py = 0;
+				if (py >= (long)height) py = height - 1;
+				for (column = 0; column < 4; column++)
 				{
-					long py = iy + row - 1;
+					long px = ix + column - 1;
+					const unsigned char *pixel;
 
-					if (py < 0) py = 0;
-					if (py >= (long)height) py = height - 1;
-					for (column = 0; column < 4; column++)
-					{
-						long px = ix + column - 1;
-
-						if (px < 0) px = 0;
-						if (px >= (long)width) px = width - 1;
-						value += bgra[(py * width + px) * 4 + source_channel] * wy[row] * wx[column];
-					}
+					if (px < 0) px = 0;
+					if (px >= (long)width) px = width - 1;
+					pixel = bgra + (py * width + px) * 4;
+					for (phase = 0; phase < 4; phase++)
+						for (channel = 0; channel < 4; channel++)
+							sums[phase][channel] += pixel[channel] * wy[row] * weights[phase][column];
 				}
-				out[(y * width * 4 + x) * 4 + channel] =
-					(unsigned char)(value < 0 ? 0 : value > 255 ? 255 : value + 0.5f);
+			}
+			for (phase = 0; phase < 4; phase++)
+			{
+				long x = ix * 4 + 2 + phase;
+
+				if (x < 0 || x >= (long)width * 4)
+					continue;
+				for (channel = 0; channel < 4; channel++)
+				{
+					float value = sums[phase][channel == 0 ? 2 : channel == 2 ? 0 : channel] + 0.5f;
+
+					value = value < 0 ? 0 : value;
+					value = value > 255 ? 255 : value;
+					out[(y * width * 4 + x) * 4 + channel] = (unsigned char)value;
+				}
 			}
 		}
 	}
@@ -406,7 +429,50 @@ unsigned char *hud_hires_upscale_pixels(const unsigned char *bgra, unsigned long
 }
 
 static unsigned char *png_decode(const unsigned char *data, unsigned long size,
-	unsigned long *png_width, unsigned long *png_height);
+	unsigned long *png_width, unsigned long *png_height)
+{
+	unsigned char *pixels = png_decode_rgba(data, size, 0, 8192, MAXIMUM_DECODED_SIZE, png_width, png_height);
+	unsigned long width, height, decoded_bytes;
+
+	if (!pixels && png_decode_ihdr(data, size, &width, &height, NULL, &decoded_bytes) &&
+		width <= 8192 && height <= 8192 && decoded_bytes > MAXIMUM_DECODED_SIZE)
+		platform_log("png: %lux%lu is too large to decode (more than %lu MB)", width, height,
+			MAXIMUM_DECODED_SIZE >> 20);
+	return pixels;
+}
+
+/* a GL texture of a decoded PNG's texels (which it frees), as below */
+static unsigned int png_pixels_texture(unsigned char *pixels, unsigned long width, unsigned long height,
+	unsigned long *levels)
+{
+	unsigned long largest;
+	GLuint texture;
+
+	/* (no OpenGL: a null renderer's postgame scoreboard asks for its icons) */
+	if (!pixels || !xgpu_gl_ready())
+	{
+		free(pixels);
+		return 0;
+	}
+	texture = xgpu_texture_name_new();
+	if (!texture)
+	{
+		free(pixels);
+		return 0;
+	}
+	*levels = 1;
+	for (largest = width > height ? width : height; largest > 1; largest >>= 1)
+		(*levels)++;
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)*levels - 1);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)width, (GLsizei)height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+	glGenerateMipmap(GL_TEXTURE_2D);
+	xgpu_gl_state_invalidate();
+	free(pixels);
+	return texture;
+}
 
 /* The background's old icon otherwise draws over the existing high-res meter
  * contour. Only the five known Xbox sheets get this matching contour; their
@@ -453,187 +519,168 @@ static void upscale_outline(unsigned char *pixels, const unsigned char *bgra,
 	}
 }
 
+/* The upscaled textures by their sheet's pixels, kept after the texture
+ * that wanted one lets it go: a sheet out of sight for half a minute is
+ * dropped by the texture cache (xbox_textures.c) and the game writes some
+ * sheets again, the same pixels each time, and each time the upscale (tens
+ * of milliseconds for a 256-pixel sheet) held a frame up, about once a
+ * minute through a game. The same pixels, width, height and kind give the
+ * same texture, so it is used again (the pixels compared whole), in this map
+ * or a later one: the stock sheets are the same in every map. Up to
+ * UPSCALE_CACHE_SIZE are kept; of those no texture uses, the
+ * UPSCALE_CACHE_UNUSED last used stay while they hold no more than
+ * UPSCALE_CACHE_UNUSED_BYTES (all go when the cache is full). */
+#define UPSCALE_CACHE_SIZE 32
+#define UPSCALE_CACHE_UNUSED 8
+#define UPSCALE_CACHE_UNUSED_BYTES (16UL << 20)
+
+struct upscale_cached
+{
+	GLuint texture;
+	unsigned long crc;
+	unsigned long width, height;
+	long kind;
+	/* the sheet's pixels, compared whole */
+	unsigned char *source;
+	unsigned long levels;
+	long users;
+	unsigned long last_used;
+	/* about what it holds: the texture (4 times as wide and high, RGBA,
+	a third more for its mip levels) and the sheet's pixels */
+	unsigned long bytes;
+};
+
+static struct upscale_cached upscale_cache[UPSCALE_CACHE_SIZE];
+static unsigned long upscale_cache_clock;
+
+/* the longest unused of the cached textures no texture uses, deleted, while
+more than keep of them are cached, or more than keep_bytes */
+static void upscale_cache_trim(long keep, unsigned long keep_bytes)
+{
+	for (;;)
+	{
+		long index, oldest = -1, unused = 0;
+		unsigned long unused_bytes = 0;
+
+		for (index = 0; index < UPSCALE_CACHE_SIZE; index++)
+		{
+			if (!upscale_cache[index].texture || upscale_cache[index].users > 0)
+				continue;
+			unused++;
+			unused_bytes += upscale_cache[index].bytes;
+			if (oldest < 0 || upscale_cache[index].last_used < upscale_cache[oldest].last_used)
+				oldest = index;
+		}
+		if (oldest < 0 || (unused <= keep && unused_bytes <= keep_bytes))
+			return;
+		glDeleteTextures(1, &upscale_cache[oldest].texture);
+		xgpu_gl_state_invalidate();
+		free(upscale_cache[oldest].source);
+		memset(&upscale_cache[oldest], 0, sizeof(upscale_cache[oldest]));
+	}
+}
+
+void hud_hires_upscale_release(unsigned int texture)
+{
+	long index;
+
+	if (!texture)
+		return;
+	for (index = 0; index < UPSCALE_CACHE_SIZE; index++)
+	{
+		if (upscale_cache[index].texture == texture)
+		{
+			if (upscale_cache[index].users > 0)
+				upscale_cache[index].users--;
+			upscale_cache[index].last_used = ++upscale_cache_clock;
+			upscale_cache_trim(UPSCALE_CACHE_UNUSED, UPSCALE_CACHE_UNUSED_BYTES);
+			return;
+		}
+	}
+	/* (one the cache had no room for) */
+	glDeleteTextures(1, (GLuint *)&texture);
+	xgpu_gl_state_invalidate();
+}
+
+static unsigned int upscale_texture_make(const unsigned char *bgra, unsigned long width,
+	unsigned long height, long kind, unsigned long *levels);
+
 unsigned int hud_hires_upscale_texture(const unsigned char *bgra, unsigned long width,
 	unsigned long height, long kind, unsigned long *levels)
 {
-	unsigned char *pixels;
-	unsigned long largest;
+	unsigned long crc;
+	long index, free_index = -1;
 	GLuint texture;
+	unsigned char *source;
 
-	if (!xgpu_gl_ready())
+	if (!xgpu_gl_ready() || !bgra)
 		return 0;
+	crc = crc32(0L, (const Bytef *)bgra, (uInt)(width * height * 4));
+	for (index = 0; index < UPSCALE_CACHE_SIZE; index++)
+	{
+		struct upscale_cached *cached = &upscale_cache[index];
+
+		if (!cached->texture)
+		{
+			if (free_index < 0)
+				free_index = index;
+			continue;
+		}
+		if (cached->crc == crc && cached->width == width && cached->height == height && cached->kind == kind &&
+			!memcmp(cached->source, bgra, width * height * 4))
+		{
+			cached->users++;
+			cached->last_used = ++upscale_cache_clock;
+			*levels = cached->levels;
+			return cached->texture;
+		}
+	}
+	texture = upscale_texture_make(bgra, width, height, kind, levels);
+	if (!texture)
+		return 0;
+	if (free_index < 0)
+	{
+		upscale_cache_trim(0, 0);
+		for (index = 0; index < UPSCALE_CACHE_SIZE && free_index < 0; index++)
+		{
+			if (!upscale_cache[index].texture)
+				free_index = index;
+		}
+	}
+	if (free_index >= 0 && (source = (unsigned char *)malloc(width * height * 4)) != NULL)
+	{
+		struct upscale_cached *cached = &upscale_cache[free_index];
+
+		memcpy(source, bgra, width * height * 4);
+		cached->source = source;
+		cached->texture = texture;
+		cached->crc = crc;
+		cached->width = width;
+		cached->height = height;
+		cached->kind = kind;
+		cached->levels = *levels;
+		cached->users = 1;
+		cached->last_used = ++upscale_cache_clock;
+		cached->bytes = width * height * 4 * (16 * 4 / 3 + 1);
+	}
+	return texture;
+}
+
+static unsigned int upscale_texture_make(const unsigned char *bgra, unsigned long width,
+	unsigned long height, long kind, unsigned long *levels)
+{
+	unsigned char *pixels;
+
+#ifndef HALO_GLES
+	/* Let the desktop driver submit the scene while we enlarge a new
+	 * sheet. Otherwise the scene can wait for the HUD until Present. */
+	glFlush();
+#endif
 	pixels = kind == 4 ? upscale_pixels(bgra, width, height, 512) : hud_hires_upscale_pixels(bgra, width, height);
 	if (!pixels)
 		return 0;
 	upscale_outline(pixels, bgra, width, height, kind);
-	*levels = 1;
-	for (largest = (width > height ? width : height) * 4; largest > 1; largest >>= 1)
-		(*levels)++;
-	glGenTextures(1, &texture);
-	glBindTexture(GL_TEXTURE_2D, texture);
-	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)*levels - 1);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)width * 4, (GLsizei)height * 4,
-		0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-	glGenerateMipmap(GL_TEXTURE_2D);
-	xgpu_gl_state_invalidate();
-	free(pixels);
-	return texture;
-}
-
-static unsigned long big_endian_long(const unsigned char *bytes)
-{
-	return ((unsigned long)bytes[0] << 24) | ((unsigned long)bytes[1] << 16) |
-		((unsigned long)bytes[2] << 8) | bytes[3];
-}
-
-static unsigned char paeth(unsigned char left, unsigned char up, unsigned char up_left)
-{
-	int estimate = (int)left + up - up_left;
-	int to_left = abs(estimate - left), to_up = abs(estimate - up), to_up_left = abs(estimate - up_left);
-
-	if (to_left <= to_up && to_left <= to_up_left)
-		return left;
-	return to_up <= to_up_left ? up : up_left;
-}
-
-/* the PNG's texels, RGBA in rows top first, and its size; NULL if it is not
-one that tools/hud_assets.py writes */
-static unsigned char *png_decode(const unsigned char *data, unsigned long size, unsigned long *png_width,
-	unsigned long *png_height)
-{
-	unsigned long position = 8;
-	unsigned long width = size >= 33 ? big_endian_long(data + 16) : 0;
-	unsigned long height = size >= 33 ? big_endian_long(data + 20) : 0;
-	unsigned long stride = width * 4, filtered_size = height * (stride + 1);
-	unsigned char *compressed = NULL, *filtered = NULL, *pixels = NULL;
-	unsigned long compressed_size = 0, row, column;
-	uLongf inflated_size = filtered_size;
-	int result;
-
-	if (size < 33 || memcmp(data, "\x89PNG\r\n\x1a\n", 8) || memcmp(data + 12, "IHDR", 4) ||
-		!width || !height || width > 8192 || height > 8192 ||
-		data[24] != 8 || data[25] != 6 || data[28] != 0)
-		return NULL;
-	if (filtered_size + stride * height > MAXIMUM_DECODED_SIZE)
-	{
-		platform_log("png: %lux%lu is too large to decode (more than %lu MB)", width, height,
-			MAXIMUM_DECODED_SIZE >> 20);
-		return NULL;
-	}
-	*png_width = width;
-	*png_height = height;
-	compressed = malloc(size);
-	while (compressed && position + 12 <= size)
-	{
-		unsigned long length = big_endian_long(data + position);
-
-		if (length > size - position - 12)
-			break;
-		if (!memcmp(data + position + 4, "IDAT", 4))
-		{
-			memcpy(compressed + compressed_size, data + position + 8, length);
-			compressed_size += length;
-		}
-		else if (!memcmp(data + position + 4, "IEND", 4))
-		{
-			break;
-		}
-		position += 12 + length;
-	}
-	filtered = compressed ? malloc(filtered_size) : NULL;
-	pixels = filtered ? malloc(stride * height) : NULL;
-	if (!pixels)
-		goto failed;
-	result = uncompress(filtered, &inflated_size, compressed, compressed_size);
-	/* (the game's zlib is 1.1, which can stop short of saying the stream has
-	ended when the output is exactly full: all of it is enough) */
-	if ((result != Z_OK && result != Z_BUF_ERROR) || inflated_size != filtered_size)
-		goto failed;
-	/* (each row by its filter, the first pixel's 4 bytes, which have none to
-	their left, apart; the first row has none above: zeroes) */
-	for (row = 0; row < height; row++)
-	{
-		const unsigned char *line = filtered + row * (stride + 1) + 1;
-		unsigned char filter = line[-1];
-		unsigned char *out = pixels + row * stride;
-		const unsigned char *above = row ? out - stride : NULL;
-
-		if (filter > 4)
-			goto failed;
-		if (!above && filter == 2)
-			filter = 0; /* (up: zero) */
-		else if (!above && filter == 4)
-			filter = 1; /* (Paeth of left, zero and zero: left) */
-		switch (filter)
-		{
-		case 0:
-			memcpy(out, line, stride);
-			break;
-		case 1:
-			memcpy(out, line, 4);
-			for (column = 4; column < stride; column++)
-				out[column] = (unsigned char)(line[column] + out[column - 4]);
-			break;
-		case 2:
-			for (column = 0; column < stride; column++)
-				out[column] = (unsigned char)(line[column] + above[column]);
-			break;
-		case 3:
-			for (column = 0; column < 4; column++)
-				out[column] = (unsigned char)(line[column] + (above ? above[column] : 0) / 2);
-			for (column = 4; column < stride; column++)
-				out[column] = (unsigned char)(line[column] +
-					((unsigned)out[column - 4] + (above ? above[column] : 0)) / 2);
-			break;
-		default:
-			/* (Paeth of zero, up and zero: up) */
-			for (column = 0; column < 4; column++)
-				out[column] = (unsigned char)(line[column] + above[column]);
-			for (column = 4; column < stride; column++)
-				out[column] = (unsigned char)(line[column] + paeth(out[column - 4], above[column], above[column - 4]));
-			break;
-		}
-	}
-	free(compressed);
-	free(filtered);
-	return pixels;
-
-failed:
-	free(compressed);
-	free(filtered);
-	free(pixels);
-	return NULL;
-}
-
-/* a GL texture of a decoded PNG's texels (which it frees), as below */
-static unsigned int png_pixels_texture(unsigned char *pixels, unsigned long width, unsigned long height,
-	unsigned long *levels)
-{
-	unsigned long largest;
-	GLuint texture;
-
-	/* (no OpenGL: a null renderer's postgame scoreboard asks for its icons) */
-	if (!pixels || !xgpu_gl_ready())
-	{
-		free(pixels);
-		return 0;
-	}
-	*levels = 1;
-	for (largest = width > height ? width : height; largest > 1; largest >>= 1)
-		(*levels)++;
-	glGenTextures(1, &texture);
-	glBindTexture(GL_TEXTURE_2D, texture);
-	xgpu_gl_state_invalidate();
-	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)*levels - 1);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)width, (GLsizei)height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-	glGenerateMipmap(GL_TEXTURE_2D);
-	xgpu_gl_state_invalidate();
-	free(pixels);
-	return texture;
+	return png_pixels_texture(pixels, width * 4, height * 4, levels);
 }
 
 unsigned int hud_hires_png_texture(const void *png, unsigned long size, unsigned long *levels)
@@ -655,6 +702,170 @@ unsigned int hud_hires_pixels_texture(unsigned char *pixels, unsigned long width
 	unsigned long *levels)
 {
 	return pixels ? png_pixels_texture(pixels, width, height, levels) : 0;
+}
+
+/* ---------- mods' high-res pictures */
+
+/* A 1024-square RGBA sheet with mipmaps takes about 5.3 MiB. Bound the
+resident textures separately from the file and the decoder's scratch space. */
+#define MOD_TEXTURE_BUDGET (64UL << 20)
+#define MAXIMUM_MOD_PNG_SIZE (16UL << 20)
+#define MAXIMUM_MOD_PICTURES 256
+
+struct mod_picture
+{
+	unsigned long scan;
+	long file;
+	unsigned long size, width, height, bytes, levels;
+	unsigned int texture;
+	int used, mismatch_logged;
+};
+
+static struct mod_picture mod_pictures[MAXIMUM_MOD_PICTURES];
+static long mod_picture_count;
+static unsigned long mod_texture_bytes;
+static int mod_cache_full;
+
+long hud_hires_mod_file(const unsigned long *resource)
+{
+	const void *pixels = PLATFORM_PHYSICAL_TO_VIRTUAL(resource[1]);
+
+#ifdef HALO_ANDROID
+	unsigned long bytes;
+	const void *heap = android_ce_texture_pixels(resource, &bytes);
+
+	if (heap)
+		pixels = heap;
+#endif
+	return mod_bitmaps_hires_file_at((unsigned long)pixels);
+}
+
+/* A scan rebuilds the file table. Never use an old index against a new one,
+even if a reload happens between views of the same frame. */
+static struct mod_picture *mod_picture_get(long file)
+{
+	unsigned long scan = port_mods_scans();
+	struct mod_picture *picture;
+	unsigned long stamp[2];
+	unsigned char header[33];
+	unsigned long w, h;
+	long index;
+
+	for (index = 0; index < mod_picture_count; index++)
+	{
+		picture = &mod_pictures[index];
+		if (picture->scan == scan && picture->file == file)
+			return picture;
+	}
+	if (mod_picture_count == MAXIMUM_MOD_PICTURES)
+	{
+		mod_cache_full = 1;
+		return NULL;
+	}
+	picture = &mod_pictures[mod_picture_count++];
+	memset(picture, 0, sizeof(*picture));
+	picture->scan = scan;
+	picture->file = file;
+	if (!port_mods_file_stamp(file, &picture->size, stamp) ||
+		picture->size < sizeof(header) || picture->size > MAXIMUM_MOD_PNG_SIZE ||
+		!port_mods_file_read(file, 0, header, sizeof(header)) ||
+		!png_decode_ihdr(header, sizeof(header), &w, &h, NULL, NULL))
+	{
+		platform_log("mods: cannot read %s as a HUD picture", port_mods_file_path(file));
+		return picture;
+	}
+	picture->width = w;
+	picture->height = h;
+	/* The decoder bounds each side to 16384. Include every RGBA8 mip,
+	even the last rows or columns of a non-square texture. */
+	for (;;)
+	{
+		picture->bytes += w * h * 4;
+		if (w == 1 && h == 1)
+			break;
+		if (w > 1) w >>= 1;
+		if (h > 1) h >>= 1;
+	}
+	if (picture->bytes > MOD_TEXTURE_BUDGET)
+	{
+		platform_log("mods: %s exceeds the HUD picture budget", port_mods_file_path(file));
+		picture->bytes = 0;
+	}
+	return picture;
+}
+
+unsigned int hud_hires_mod_texture(long file, unsigned long width, unsigned long height, unsigned long *levels)
+{
+	struct mod_picture *picture;
+	unsigned char *png, *pixels = NULL;
+	unsigned long w, h;
+
+	if (file < 0 || !width || !height || !xgpu_gl_ready())
+		return 0;
+	picture = mod_picture_get(file);
+	if (!picture || !picture->bytes)
+		return 0;
+	/* Fit belongs to the bitmap and is checked even on a texture hit. */
+	if (picture->width % width || picture->height % height || picture->width / width < 2 ||
+		picture->width / width != picture->height / height)
+	{
+		if (!picture->mismatch_logged)
+			platform_log("mods: %s does not fit its %lux%lu bitmap", port_mods_file_path(file), width, height);
+		picture->mismatch_logged = 1;
+		return 0;
+	}
+	picture->used = 1;
+	if (!picture->texture)
+	{
+		if (picture->bytes > MOD_TEXTURE_BUDGET - mod_texture_bytes)
+		{
+			mod_cache_full = 1;
+			return 0;
+		}
+		png = malloc(picture->size);
+		if (png && port_mods_file_read(file, 0, png, picture->size) &&
+			png_decode_ihdr(png, picture->size, &w, &h, NULL, NULL) &&
+			w == picture->width && h == picture->height)
+			pixels = png_decode(png, picture->size, &w, &h);
+		free(png);
+		if (pixels)
+			picture->texture = png_pixels_texture(pixels, w, h, &picture->levels);
+		if (!picture->texture)
+		{
+			platform_log("mods: could not decode %s", port_mods_file_path(file));
+			picture->bytes = 0;
+			return 0;
+		}
+		mod_texture_bytes += picture->bytes;
+	}
+	*levels = picture->levels;
+	return picture->texture;
+}
+
+/* After Present all the frame's draws have been submitted. Under pressure
+keep the pictures used this frame and let excess draws use the bitmap. */
+void hud_hires_mod_end_frame(void)
+{
+	unsigned long scan = port_mods_scans();
+	long index;
+
+	for (index = mod_picture_count - 1; index >= 0; index--)
+	{
+		struct mod_picture *picture = &mod_pictures[index];
+
+		if (picture->scan != scan || (mod_cache_full && !picture->used))
+		{
+			if (picture->texture)
+			{
+				glDeleteTextures(1, &picture->texture);
+				mod_texture_bytes -= picture->bytes;
+			}
+			*picture = mod_pictures[--mod_picture_count];
+		}
+		else
+			picture->used = 0;
+	}
+	mod_cache_full = 0;
 }
 
 unsigned int hud_hires_override_texture(long asset, unsigned long *levels)
@@ -692,14 +903,16 @@ unsigned int hud_hires_override_texture(long asset, unsigned long *levels)
 #endif
 		if (!decoded)
 			pixels = png_decode((const unsigned char *)embedded->png, embedded->png_size, &width, &height);
+		if (!pixels)
+		{
+			platform_log("high-res hud: could not decode the texture for %s bitmap %d", embedded->tag, embedded->bitmap);
+			textures[asset].failed = 1;
+			return 0;
+		}
 		textures[asset].texture = png_pixels_texture(pixels, width, height, &textures[asset].levels);
 	}
 	if (!textures[asset].texture)
-	{
-		platform_log("high-res hud: could not decode the texture for %s bitmap %d", embedded->tag, embedded->bitmap);
-		textures[asset].failed = 1;
 		return 0;
-	}
 	*levels = textures[asset].levels;
 	return textures[asset].texture;
 }

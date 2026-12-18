@@ -25,6 +25,8 @@ void lights_dispose_from_old_map(void);
 /* port: the lights made again, empty, if their array is out of order (object_lights.c) */
 boolean lights_port_recover(void);
 boolean lights_enable(boolean enable);
+boolean light_port_authored_dynamic(long light_index); /* port: native attachments and effect lights */
+long light_port_emitter_object(long light_index);
 long light_new(long definition_index, long object_index, short object_attachment_index, short object_function_index, short object_change_color_index);
 long light_new_unattached(
 	long definition_index,
@@ -34,6 +36,8 @@ long light_new_unattached(
 	real_vector3d const *direction,
 	real scale);
 void light_delete(long light_index);
+/* port: delete any attached or unattached light datums owned by object_index */
+void light_delete_all_for_object(long object_index);
 void lights_queue_lens_flare(
 	long lens_flare_definition_index,
 	real_point3d const *position,

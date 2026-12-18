@@ -32,7 +32,9 @@ static const char *const vehicle_set_words[] =
 	/* (its enum game_engine_vehicles) */
 	"default", "none", "warthog", "ghost", "scorpion", NULL,
 };
-static const char *const goal_radar_words[] = { "motion_tracker", "nav_point", "none", NULL };
+/* (game_engine.c's enum goal_radar: nav_point_in_view shows none on a build
+without it) */
+static const char *const goal_radar_words[] = { "motion_tracker", "nav_point", "none", "nav_point_in_view", NULL };
 static const char *const friendly_fire_words[] = { "on", "off", "shields_only", "explosives_only", NULL };
 static const char *const radar_players_words[] = { "all", "friends", "none", NULL };
 static const char *const loadout_words[] = { "category", "custom", NULL };
@@ -69,6 +71,7 @@ const struct server_rule_definition server_rule_definitions[] =
 	RULE_BOOLEAN("invisible", NULL, "universal", ALL, "Players are always camouflaged"),
 	RULE_BOOLEAN("generic_equipment", NULL, "universal", ALL, "Every map starts players with the same weapons"),
 	RULE_BOOLEAN("vehicle_riding", "riding", "universal", ALL, "Players standing on a vehicle are carried by it"),
+	RULE_BOOLEAN("enemy_vehicle_entry", NULL, "universal", ALL, "Enter empty seats in vehicles occupied by opponents"),
 	RULE_CHOICE("weapon_set", "weapons", "universal", ALL, weapon_set_words, "The weapons on the map"),
 	RULE_CHOICE("vehicle_set", "vehicles", "universal", ALL, vehicle_set_words, "The vehicles on the map"),
 	RULE_CHOICE("goal_radar", NULL, "universal", ALL, goal_radar_words,
@@ -89,6 +92,10 @@ const struct server_rule_definition server_rule_definitions[] =
 	RULE_CHOICE("secondary_weapon", NULL, "options", ALL, loadout_weapon_words,
 		"A custom loadout's second weapon"),
 	RULE_BOOLEAN("no_map_weapons", NULL, "options", ALL, "No weapons lie on the map"),
+	RULE_INTEGER("frag_grenades", NULL, "options", ALL, 0, 4,
+		"Frag grenades each player spawns with; no rule for the game's usual"),
+	RULE_INTEGER("plasma_grenades", NULL, "options", ALL, 0, 4,
+		"Plasma grenades each player spawns with; no rule for the game's usual"),
 	RULE_CHOICE("team_vehicles", NULL, "options", ALL, team_vehicles_words,
 		"Each team's vehicles: the vehicle set's (gametype), every one the map places (pc), or the counts below (custom)"),
 	RULE_INTEGER("warthogs", NULL, "options", ALL, 0, 4, "Warthogs of each team, with team_vehicles custom"),
@@ -112,6 +119,8 @@ const struct server_rule_definition server_rule_definitions[] =
 	RULE_BOOLEAN("no_kill_penalty", NULL, "slayer", _server_engine_slayer, "No point taken for a suicide"),
 	RULE_BOOLEAN("kill_in_order", NULL, "slayer", _server_engine_slayer, "Players must be killed in order"),
 	RULE_BOOLEAN("moving_hill", NULL, "king", _server_engine_king, "The hill moves"),
+	RULE_INTEGER("multi_hill", "hills", "king", _server_engine_king, 0, 5,
+		"Hills in play at once, 2 to 5; 0 or 1 for one"),
 	RULE_BOOLEAN("random_start", NULL, "oddball", _server_engine_oddball, "The ball starts at a random place"),
 	RULE_BOOLEAN("ball_spawn_delay", NULL, "oddball", _server_engine_oddball, "The ball respawns after a delay"),
 	RULE_INTEGER("speed_with_ball", NULL, "oddball", _server_engine_oddball, 0, 3, "The ball carrier's speed"),
@@ -122,6 +131,12 @@ const struct server_rule_definition server_rule_definitions[] =
 	RULE_INTEGER("race_type", NULL, "race", _server_engine_race, 0, 2, "The kind of race"),
 	RULE_INTEGER("team_scoring", NULL, "race", _server_engine_race, 0, 2, "How a team's laps are counted"),
 };
+
+/* a co-op entry's one rule (not a gametype's, so not in the table above) */
+static const char *const coop_difficulty_words[] = { "easy", "normal", "hard", "impossible", NULL };
+const struct server_rule_definition server_coop_difficulty_rule =
+	RULE_CHOICE("difficulty", NULL, "coop", ALL, coop_difficulty_words,
+		"The co-op level's difficulty, in place of server.coop_difficulty");
 
 int server_rule_definition_count(void)
 {
@@ -472,7 +487,9 @@ int server_rotation_parse_entry(const char *text, int length, struct server_entr
 			value_length = strlen(value_text);
 			while (value_length && is_space(value_text[value_length - 1]))
 				value_text[--value_length] = 0;
-			definition = server_rule_find(rule);
+			/* (a co-op entry's difficulty: in place of server.coop_difficulty) */
+			definition = !strcmp(entry->gametype, "coop") && text_equal_case(rule, server_coop_difficulty_rule.key) ?
+				&server_coop_difficulty_rule : server_rule_find(rule);
 			if (!definition)
 			{
 				snprintf(entry->rejected, sizeof(entry->rejected), "no rule is named \"%s\"", rule);

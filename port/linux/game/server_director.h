@@ -105,6 +105,14 @@ void server_director_apply_settings(void);
 /* a command dropped the machine's players: their leaving is said so
 (player_left's reason: "kicked", "banned"; a static text) */
 void server_director_player_removed(long machine_index, char const *reason);
+/* (network_server_manager.c) the machines' loading of a game, logged with
+each one's seconds: the game's start sent, a machine loaded (still: the
+machines yet to; local: the server's own), every machine loaded, a machine
+left out for its slowness */
+void server_director_loading_started(void);
+void server_director_machine_loaded(long machine_index, boolean local, long still_loading);
+void server_director_machines_loaded(void);
+void server_director_machine_load_timed_out(long machine_index);
 /* the server stops (exit code 0, or 5 to be restarted) now, or once the
 game is over or the server is empty (a drain): until then its listings are
 withdrawn and new players refused. The notice was said already */
@@ -128,6 +136,25 @@ succeeded */
 char *server_commands_run(char const *line, int role, int origin, boolean *succeeded);
 /* the role of the command being run (the owner's when none runs) */
 int server_commands_role(void);
+/* whether a machine has a player who said an OP's code (ops.txt) since it
+joined, and is still in the game: no vote kicks the machine. FALSE but on a
+dedicated server */
+boolean server_commands_machine_is_op(long machine_index);
+/* whether this controller is signed in as an OP: their commands and the tag on
+their lines, not another's on the machine */
+boolean server_commands_player_is_op(long machine_index, long controller_index);
+/* Forget grants and queued commands when a player leaves or a connection slot changes hands. */
+void server_commands_player_left(long machine_index, long controller_index);
+void server_commands_clear_machine(long machine_index);
+/* (network_chat.c) a line a machine's player said: TRUE if it
+is "!op <code>", the player made that OP if it is right, and not said */
+boolean server_commands_op_login(long machine_index, long controller_index, char const *name, char const *text);
+/* (network_chat.c) a line a machine's player said: TRUE if it is an OP's
+command (!kick, !ban, !mute, !unmute, !next, !map), kept for
+server_commands_op_update and not said */
+boolean server_commands_op_chat(long machine_index, long controller_index, char const *name, char const *text);
+/* each frame of the director: the OPs' commands run */
+void server_commands_op_update(void);
 
 /* ---------- the game's events (server_status.c; nothing but on a dedicated
 server) */
@@ -138,6 +165,9 @@ void server_event_player_killed(long killing_player_index, long killing_object_i
 /* a line of chat the host sends on (network_chat.c), by its sender's
 absolute player index */
 void server_event_chat(short player_index, short channel, char const *text);
+/* ... one said in the lobby, between rounds, by its sender's slot (their
+place in the network game's list) */
+void server_event_lobby_chat(short slot, short channel, char const *text);
 /* a machine found running its game faster than the host's (action "kicked"
 or "unverified") */
 void server_event_speed_hack(long machine_index, char const *names, real rate, long ahead_ticks,

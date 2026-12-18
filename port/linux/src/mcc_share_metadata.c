@@ -1,9 +1,10 @@
 #include "mcc_share_metadata.h"
 #include "mcc_manifest.h"
 #include "mcc_preview_image.h"
+#include "png_decode.h"
 #include "posix.h"
 #include "server_json.h"
-#include "../game/mcc_sha256.h"
+#include "sha256.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -123,15 +124,18 @@ static int map(const char *root, const char *path, int campaign, char *text,
 static int picture(const char *root, const char *path, struct mcc_share_metadata_plan *plan)
 {
     unsigned char *bytes;
-    struct mcc_preview_image image;
+    struct mcc_preview_image image = {0};
     char canonical[MCC_SHARE_METADATA_PATH];
     int length=0;
     /* Unsupported or unsafe optional references keep the menu placeholder. */
     if (!*path || !relative(path,canonical) || !suffix(canonical,".png")) return 1;
     bytes=malloc(MCC_PREVIEW_FILE_LIMIT);
     if (bytes) {
+        unsigned long channels;
         length=posix_mcc_preview_read(root,canonical,bytes,MCC_PREVIEW_FILE_LIMIT);
-        if (!mcc_preview_png(bytes,(unsigned)length,&image)) length=0;
+        /* (older peers accept only RGB and RGBA previews) */
+        if (!png_decode_ihdr(bytes,(unsigned)length,NULL,NULL,&channels,NULL) ||
+            (channels != 3 && channels != 4) || !mcc_preview_png(bytes,(unsigned)length,&image)) length=0;
         mcc_preview_image_free(&image);
         free(bytes);
     }
@@ -252,7 +256,7 @@ int mcc_share_metadata_digest(const char *root, int campaign, const char *level,
     unsigned char digest[32], char reason[128])
 {
     struct mcc_share_metadata_plan *plan;
-    struct mcc_sha256 hash;
+    struct sha256 hash;
     char *text, canonical[MCC_SHARE_METADATA_PATH];
     int i, j, order[MCC_SHARE_METADATA_FILES], count=0, ok=0;
     if (!digest || !reason) return 0;
@@ -270,8 +274,8 @@ int mcc_share_metadata_digest(const char *root, int campaign, const char *level,
         }
         order[j]=i; count++;
     }
-    mcc_sha256_begin(&hash);
-    mcc_sha256_add(&hash,"MCC package metadata 1",sizeof("MCC package metadata 1")-1);
+    sha256_begin(&hash);
+    sha256_add(&hash,"MCC package metadata 1",sizeof("MCC package metadata 1")-1);
     for (i=0; i<count; i++) {
         const struct mcc_share_metadata_entry *entry=&plan->files[order[i]];
         unsigned char size[4];
@@ -279,11 +283,11 @@ int mcc_share_metadata_digest(const char *root, int campaign, const char *level,
         unsigned bytes=(unsigned)length;
         if (!length || bytes!=entry->size || !relative(entry->path,canonical)) goto done;
         for (j=0; j<4; j++) size[j]=(unsigned char)(bytes>>(8*j));
-        mcc_sha256_add(&hash,canonical,(int)strlen(canonical)+1);
-        mcc_sha256_add(&hash,size,4);
-        mcc_sha256_add(&hash,text,length);
+        sha256_add(&hash,canonical,(int)strlen(canonical)+1);
+        sha256_add(&hash,size,4);
+        sha256_add(&hash,text,length);
     }
-    if (count) mcc_sha256_end(&hash,digest);
+    if (count) sha256_end(&hash,digest);
     ok=1; reason[0]=0;
 done:
     free(plan); free(text);

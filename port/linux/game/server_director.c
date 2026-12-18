@@ -192,6 +192,12 @@ static struct
 	char const *leave_reasons[MAXIMUM_MACHINES];
 	real leave_reason_seconds[MAXIMUM_MACHINES];
 	long long seen_joined[MAXIMUM_SLOTS];
+	/* the machines' loading: when the game's start was sent (0: none waited
+	for), and the slowest machine so far (the server's own, or a client's) */
+	long long loading_started;
+	real loading_slowest;
+	long loading_slowest_machine;
+	boolean loading_slowest_server;
 	real motd_waits[MAXIMUM_SLOTS];
 	boolean motd_sent[MAXIMUM_SLOTS];
 	char invite[P2P_LISTING_INVITE_SIZE];
@@ -229,7 +235,7 @@ static struct
 	it offers (server.map_vote) */
 	boolean map_vote_done;
 	short map_vote_count;
-	long map_vote_entries[NETWORK_MAP_VOTE_MAXIMUM_CHOICES];
+	long map_vote_entries[NETWORK_MAP_VOTE_BALLOT_CHOICES];
 } server;
 
 /* ---------- the server's game */
@@ -580,6 +586,7 @@ static boolean server_apply_entry(
 		static char const *const difficulties[] = { "easy", "normal", "hard", "impossible" };
 		char const *setting = config_string("server.coop_difficulty");
 		short difficulty;
+		int rule;
 
 		for (difficulty = 0; difficulty < (short)NUMBEROF(difficulties) && strcmp(setting, difficulties[difficulty]);
 			difficulty++)
@@ -587,6 +594,15 @@ static boolean server_apply_entry(
 		}
 		if (difficulty == (short)NUMBEROF(difficulties))
 			difficulty = 1;
+		/* (the entry's own, +difficulty=easy) */
+		for (rule = 0; rule < entry->rule_count; rule++)
+		{
+			if (!strcmp(entry->rules[rule].key, server_coop_difficulty_rule.key) &&
+				entry->rules[rule].value >= 0 && entry->rules[rule].value < (long)NUMBEROF(difficulties))
+			{
+				difficulty = (short)entry->rules[rule].value;
+			}
+		}
 		if (!(entry->map_kind == _server_map_mcc ?
 			ui_widget_port_mcc_cooperative_level_choose(entry->level, difficulty) :
 			ui_widget_port_cooperative_level_choose(entry->level, difficulty)))
@@ -673,6 +689,14 @@ static boolean server_cooperative(
 	return server.current_set && !strcmp(server.current.gametype, "coop");
 }
 
+/* when the players will choose the next entry, the next one in the
+rotation is not yet the next game to announce */
+static boolean server_map_vote_pending(void)
+{
+	return config_boolean("server.map_vote") && (!server.has_interposed || server.current_is_interposed) &&
+		server.games_hosted && server_player_count() > 0 && server.rotation.count >= 2;
+}
+
 /* the game over, said: how it ended, the scores' seconds, and the next game
 on every machine */
 static void server_game_over(
@@ -692,7 +716,7 @@ static void server_game_over(
 	server_json_object_end(&json);
 	server_event_add("game", server_json_text(&json));
 	server_json_free(&json);
-	if (!server.skip_postgame && server.current_set && server_director_next())
+	if (!server.skip_postgame && server.current_set && !server_map_vote_pending() && server_director_next())
 	{
 		char notice[128];
 		struct server_entry const *next = server_director_next();
@@ -1659,8 +1683,8 @@ static boolean server_rotation_has_solo_entry(
 }
 
 /* the lobby's map vote (server.map_vote): after a game with players in
-it, server.map_vote_choices entries of the rotation at random (not the one
-just played, nor one twice), for server.map_vote_seconds; the one that won
+it, server.map_vote_choices distinct entries of the rotation at random,
+for server.map_vote_seconds; the one that won
 the next. TRUE while it runs (the lobby's entry waits for it) */
 static boolean server_map_vote(
 	void)
@@ -1672,20 +1696,17 @@ static boolean server_map_vote(
 		return FALSE;
 	if (!network_map_vote_running())
 	{
-		char map_names[NETWORK_MAP_VOTE_MAXIMUM_CHOICES][NETWORK_MAP_VOTE_MAP_SIZE];
-		char gametypes[NETWORK_MAP_VOTE_MAXIMUM_CHOICES][NETWORK_MAP_VOTE_GAMETYPE_SIZE];
+		char const *levels[NETWORK_MAP_VOTE_BALLOT_CHOICES];
+		char gametypes[NETWORK_MAP_VOTE_BALLOT_CHOICES][NETWORK_MAP_VOTE_GAMETYPE_SIZE];
 		long candidates[SERVER_ROTATION_MAXIMUM_ENTRIES];
 		long candidate_count = 0;
-		long wanted = PIN(config_integer("server.map_vote_choices"), 2, NETWORK_MAP_VOTE_MAXIMUM_CHOICES);
+		long wanted = PIN(config_integer("server.map_vote_choices"), 2, NETWORK_MAP_VOTE_BALLOT_CHOICES);
 		long seconds = PIN(config_integer("server.map_vote_seconds"), 5, 120);
 		struct server_json json;
 
 		server.map_vote_done = TRUE;
-		if (!config_boolean("server.map_vote") || server.has_interposed || !server.games_hosted ||
-			server_player_count() == 0)
-		{
+		if (!server_map_vote_pending())
 			return FALSE;
-		}
 		for (index = 0; index < server.rotation.count; index++)
 		{
 			long other;
@@ -1700,7 +1721,7 @@ static boolean server_map_vote(
 				candidates[candidate_count++] = index;
 		}
 		/* (not the one just played, when there are others enough) */
-		if (candidate_count > 2 && server.current_set && server.current_index != NONE)
+		if (candidate_count > wanted && server.current_set && server.current_index != NONE)
 		{
 			for (index = 0; index < candidate_count; index++)
 			{
@@ -1733,7 +1754,10 @@ static boolean server_map_vote(
 			struct server_entry const *entry = &server.rotation.entries[candidates[index]];
 
 			server.map_vote_entries[index] = candidates[index];
-			snprintf(map_names[index], sizeof(map_names[index]), "%s", entry->map_name);
+			/* (only the resolved path distinguishes a custom map from
+			a stock map or another package with the same scenario name) */
+			levels[index] = entry->map_kind == _server_map_custom || entry->map_kind == _server_map_mcc ?
+				entry->level : entry->map_name;
 			snprintf(gametypes[index], sizeof(gametypes[index]), "%s", entry->gametype);
 			server_json_object_begin(&json, NULL);
 			server_json_string(&json, "map", entry->map_name);
@@ -1745,7 +1769,7 @@ static boolean server_map_vote(
 		server_json_object_end(&json);
 		server_event_add("game", server_json_text(&json));
 		server_json_free(&json);
-		network_map_vote_begin((char const (*)[NETWORK_MAP_VOTE_MAP_SIZE])map_names,
+		network_map_vote_begin(levels,
 			(char const (*)[NETWORK_MAP_VOTE_GAMETYPE_SIZE])gametypes, server.map_vote_count, (short)seconds);
 		server_log(_server_log_info, "lobby", "map vote: %d choices for %ld s", server.map_vote_count, seconds);
 		server.map_vote_done = FALSE;
@@ -1815,10 +1839,9 @@ static void server_lobby(
 		struct server_entry const *entry;
 		long index;
 
-		if (server.lobby_seconds < LOBBY_SETUP_SECONDS)
-			return;
-		/* (the players' vote for it first: server.map_vote) */
-		if (server_map_vote())
+		/* (the vote can open as the scores close. Only setting the next
+		entry has to wait for the pregame screen) */
+		if (server_map_vote() || server.lobby_seconds < LOBBY_SETUP_SECONDS)
 			return;
 		/* (a team entry skipped while one player waits: server.team_start skip) */
 		entry = server_lobby_entry(&index);
@@ -2239,6 +2262,7 @@ void server_update(
 		if (line[0])
 			server_run_line(line, _server_role_owner, origin);
 	}
+	server_commands_op_update();
 	server_http_main_thread();
 	if (!server.quitting)
 	{
@@ -2393,6 +2417,97 @@ void server_update(
 	}
 }
 
+/* ---------- the machines' loading */
+
+/* the machine's players' names, ", " between them, into text ("machine
+<n>" when it has none) */
+static void server_machine_player_names(
+	long machine_index,
+	char *text,
+	long size)
+{
+	struct network_game *game = server_game();
+	long slot;
+	long length = 0;
+
+	text[0] = 0;
+	for (slot = 0; game && slot < MAXIMUM_SLOTS && length < size; slot++)
+	{
+		char name[16];
+
+		if (!network_player_is_valid(&game->players[slot]) || game->players[slot].machine_index != machine_index)
+			continue;
+		server_status_player_name(slot, name, sizeof(name));
+		length += snprintf(text + length, (size_t)(size - length), "%s%s", length ? ", " : "", name);
+	}
+	if (!text[0])
+		snprintf(text, (size_t)size, "machine %ld", machine_index);
+}
+
+void server_director_loading_started(void)
+{
+	server.loading_started = posix_server_unix_milliseconds();
+	server.loading_slowest = 0;
+	server.loading_slowest_machine = NONE;
+	server.loading_slowest_server = FALSE;
+}
+
+static real server_loading_seconds(void)
+{
+	return server.loading_started ? (real)(posix_server_unix_milliseconds() - server.loading_started) / 1000.0f :
+		0.0f;
+}
+
+void server_director_machine_loaded(
+	long machine_index,
+	boolean local,
+	long still_loading)
+{
+	char names[128];
+	real seconds = server_loading_seconds();
+
+	if (seconds >= server.loading_slowest)
+	{
+		server.loading_slowest = seconds;
+		server.loading_slowest_machine = machine_index;
+		server.loading_slowest_server = local;
+	}
+	if (local)
+	{
+		server_log(_server_log_info, "game", "the server loaded the map in %.1f s%s", seconds,
+			still_loading ? "" : ", the last");
+		return;
+	}
+	server_machine_player_names(machine_index, names, sizeof(names));
+	server_log(_server_log_info, "game", "%s (machine %ld) loaded the map in %.1f s%s", names, machine_index,
+		seconds, still_loading ? "" : ", the last");
+}
+
+void server_director_machines_loaded(void)
+{
+	char names[128] = "";
+
+	if (!server.loading_started)
+		return;
+	if (server.loading_slowest_server)
+		snprintf(names, sizeof(names), "the server");
+	else if (server.loading_slowest_machine != NONE)
+		server_machine_player_names(server.loading_slowest_machine, names, sizeof(names));
+	server_log(_server_log_info, "game", "the machines' loading took %.1f s%s%s%s", server_loading_seconds(),
+		names[0] ? " (the slowest: " : "", names, names[0] ? ")" : "");
+	server.loading_started = 0;
+}
+
+void server_director_machine_load_timed_out(
+	long machine_index)
+{
+	char names[128];
+
+	server_machine_player_names(machine_index, names, sizeof(names));
+	server_log(_server_log_warning, "game", "%s (machine %ld) had not loaded the map after %.1f s: left out of the game",
+		names, machine_index, server_loading_seconds());
+}
+
 #else
 
 void server_update(boolean main_menu_loaded, real seconds)
@@ -2431,6 +2546,22 @@ boolean server_director_end_game(short reason, boolean skip_postgame)
 }
 
 void server_director_player_removed(long machine_index, char const *reason)
+{
+}
+
+void server_director_loading_started(void)
+{
+}
+
+void server_director_machine_loaded(long machine_index, boolean local, long still_loading)
+{
+}
+
+void server_director_machines_loaded(void)
+{
+}
+
+void server_director_machine_load_timed_out(long machine_index)
 {
 }
 

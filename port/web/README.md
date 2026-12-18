@@ -3,8 +3,8 @@
 The web build runs the game in a web browser, as WebAssembly. It is the
 same game and platform layer as the Linux build, with the OpenGL ES renderer
 of the Android build drawing through WebGL 2. Play it at
-<https://halocombatevolved.com/>: every build of `main` that passes on all
-platforms is published there (and as `halo-web-release.zip` in the release,
+<https://halocombatevolved.com/>: each [release](../../README.md#publishing-a-release)
+is published there (and as `halo-web-release.zip` in the release,
 for your own server).
 
 The site serves no game data. The page copies the `maps/` folder out of your
@@ -285,7 +285,7 @@ data channel opens as signalling would have it; the browser sends it
 messages of every size, which come back, then again with a tenth of the
 datagrams lost each way. The internet play test needs the maps (`ui.map`
 and the multiplayer maps, which each browser imports) and the Linux build
-(`build/linux/halo`), and plays three games through a local broker: two
+(`build/linux/opence`), and plays three games through a local broker: two
 browsers by invite, the native build hosting with a browser joining from the
 server browser, and the reverse (`debug.network_test` `browse`,
 `debug.network_test_public`).
