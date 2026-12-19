@@ -471,9 +471,9 @@ jobs:
           done
           # the Steam Frame's installer (port/android/STEAM_FRAME.md): its
           # bundle with the release APK, and the desktop file that fetches it
-          python3 tools/steam_frame_bundle.py artifacts/halo-android-release/app-release.apk release "$GH_REPO"
+          python3 tools/steam_frame_bundle.py artifacts/halo-android-release/OpenCE.apk release "$GH_REPO"
           # the APK itself, for sideloading on the Quest (SideQuest, adb)
-          cp artifacts/halo-android-release/app-release.apk release/MjolnirVR.apk
+          cp artifacts/halo-android-release/OpenCE.apk release/MjolnirVR.apk
           # the same under the names before "Mjolnir VR" (Ringfall: Mjolnir
           # VR, builds 302 to 313): their updaters (Updater.java, the Frame's
           # launcher) and the links already shared ask for them
