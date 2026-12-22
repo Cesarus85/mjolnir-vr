@@ -201,10 +201,12 @@ jobs:
         id: pins
         run: |
           python3 - >> "$GITHUB_OUTPUT" <<'PY'
-          from tools.android_build import MUSL_ARCHIVE, MUSL_SHA256, MUSL_VERSION, SDL_COMMIT
+          from tools.android_build import MUSL_ARCHIVE, MUSL_SHA256, MUSL_VERSION, OPENXR_DIR, OPENXR_SHA256, OPENXR_VERSION, SDL_COMMIT
           print(f"archive={MUSL_ARCHIVE}")
           print(f"musl=android-musl-{MUSL_VERSION}-{MUSL_SHA256}")
           print(f"sdl=android-sdl-{SDL_COMMIT}")
+          print(f"openxr_dir={OPENXR_DIR}")
+          print(f"openxr=android-openxr-{OPENXR_VERSION}-{OPENXR_SHA256}")
           PY
 
       - uses: actions/cache/restore@v4
@@ -227,6 +229,11 @@ jobs:
         with:
           path: build/android/third_party/SDL3
           key: ${{ steps.pins.outputs.sdl }}-${{ hashFiles('port/android/patches/**') }}
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.pins.outputs.openxr_dir }}
+          key: ${{ steps.pins.outputs.openxr }}
 
       - uses: actions/cache@v4
         with:

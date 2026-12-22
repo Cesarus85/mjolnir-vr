@@ -62,8 +62,14 @@ SDL_URL = "https://github.com/libsdl-org/SDL.git"
 # manifest entries the loader needs to find the runtime
 OPENXR_VERSION = "1.1.63"
 OPENXR_DIR = THIRD_PARTY / f"openxr-{OPENXR_VERSION}"
+OPENXR_SHA256 = "622419d2f6741c3443a3beb4779af0764318edd01830de967f24c741ebcded73"
 OPENXR_URL = ("https://repo1.maven.org/maven2/org/khronos/openxr/openxr_loader_for_android/"
               f"{OPENXR_VERSION}/openxr_loader_for_android-{OPENXR_VERSION}.aar")
+OPENXR_URLS = (
+    f"https://github.com/KhronosGroup/OpenXR-SDK-Source/releases/download/release-{OPENXR_VERSION}/openxr_loader_for_android-{OPENXR_VERSION}.aar",
+    f"https://maven-central.storage-download.googleapis.com/maven2/org/khronos/openxr/openxr_loader_for_android/{OPENXR_VERSION}/openxr_loader_for_android-{OPENXR_VERSION}.aar",
+    OPENXR_URL,
+)
 SDL_ANDROID_MOUSE_PATCH = Path("port/android/patches/sdl-relative-mouse.patch")
 SDL_ANDROID_MOUSE_LISTENER = "android-project/app/src/main/java/org/libsdl/app/SDLControllerManager.java"
 ANDROID_API = 28
@@ -278,10 +284,29 @@ def fetch_third_party() -> None:
         check_sdl_commit(SDL_DIR)
     patch_sdl_java()
     if not OPENXR_DIR.is_dir():
-        print(f"Downloading {OPENXR_URL}")
         import zipfile
         archive = THIRD_PARTY / f"openxr-{OPENXR_VERSION}.aar"
-        subprocess.run(["curl", "-sSfL", "-o", str(archive), OPENXR_URL], check=True)
+        last_error: Optional[Exception] = None
+        for url in OPENXR_URLS:
+            print(f"Downloading {url}")
+            try:
+                subprocess.run(
+                    ["curl", "-sSfL", "--connect-timeout", "10", "--max-time", "60", "-o", str(archive), url],
+                    check=True,
+                )
+            except subprocess.CalledProcessError as error:
+                archive.unlink(missing_ok=True)
+                last_error = error
+                continue
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            if digest != OPENXR_SHA256:
+                archive.unlink(missing_ok=True)
+                last_error = OSError(f"{url}: SHA-256 {digest}, expected {OPENXR_SHA256}")
+                continue
+            last_error = None
+            break
+        if last_error is not None:
+            raise last_error
         staging = THIRD_PARTY / f"openxr-{OPENXR_VERSION}.partial"
         shutil.rmtree(staging, ignore_errors=True)
         with zipfile.ZipFile(archive) as aar:
