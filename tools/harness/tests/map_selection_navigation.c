@@ -1,7 +1,7 @@
 /*
 MAP_SELECTION_NAVIGATION.C
 
-The same tabs and scroll window for both layouts.
+The PC selection lists and Xbox cards.
 */
 
 #include "harness.h"
@@ -12,7 +12,7 @@ The same tabs and scroll window for both layouts.
 
 static short visible_rows;
 #define config_changes() ((unsigned long)visible_rows)
-#define config_string(key) (visible_rows == 5 ? "filmstrip" : "original")
+#define config_string(key) (visible_rows == 3 ? "xbox" : visible_rows == 5 ? "filmstrip" : "original")
 #define MAXIMUM_ROWS 16
 #define NUMBER_OF_GAME_DIFFICULTY_LEVELS 4
 
@@ -25,9 +25,21 @@ struct widget_instance
 	short vertical_offset;
 	struct { short number_of_sprite_frames, current_frame_index; } animation;
 	struct { struct { short selected_index; } list; } parameters;
+	struct widget_instance *previous;
+	short type, definition_tag_index;
+	boolean disabled;
 };
+
+static struct { struct { short count; } child_widgets; } definition;
+#define ui_widget_definition_get(tag) (&definition)
+#define widget_instance_get_topmost_parent(widget) (widget)
+#define widget_instance_can_handle_events(widget) TRUE
+#define widget_instance_can_receive_events(widget) TRUE
+#define widget_instance_refocus_passthrough(widget) ((void)(widget))
 struct mcc_map_browser { short chosen, count; };
 static struct mcc_map_browser mcc_solo_browser, mcc_host_browsers[2];
+static struct { short first, color; } color_list;
+static struct { short first, chosen, count; } profile_list;
 static struct { short kind, first, chosen, step; boolean hosting, campaign; }
 	level_list, map_list, mcc_solo_list, mcc_host_list;
 
@@ -58,6 +70,18 @@ static void gametype_bank_read(short bank)
 #define map_list_update(list) ((void)0)
 #define level_list_update(list) ((void)0)
 
+enum { BUTTON_A, BUTTON_B, BUTTON_X, BUTTON_Y };
+static void map_difficulty_text(short difficulty, wchar_t *text) { text[0] = 0; }
+
+#define NUMBEROF(array) (sizeof(array) / sizeof((array)[0]))
+static int progress_reads;
+
+static unsigned mcc_progress_flags(long profile, char const *level)
+{
+	progress_reads++;
+	return profile == 1 && !strcmp(level, "mcc_maps\\second") ? 4 : 0;
+}
+
 #include "under_test.inc"
 
 static void entry_name(short entry, wchar_t *text)
@@ -85,6 +109,73 @@ static void check_navigation(char const *case_name, boolean solo)
 	level_list.kind = MAP_KIND_SINGLEPLAYER;
 	map_list.kind = MAP_KIND_MULTIPLAYER;
 	map_list.hosting = TRUE;
+	CASE("xbox")
+	{
+		rectangle2d box, bank;
+		struct widget_instance bar = { "mp_map_select_button_bar", &list };
+		struct widget_instance back = { "common_button_back", &bar };
+
+		CHECK(menu_player_selection_rows() == 3 && menu_map_selection_rows() == 3, "card count");
+		profile_list.count = 1;
+		CHECK(profile_item_count() == 3, "new profile slots");
+		profile_list.count = 3;
+		CHECK(profile_item_count() == 4, "new profile after a full page");
+		for (i = 1; i <= 3; i++)
+		{
+			pc_menu_map_selection_hit_bounds(&rows[i], &box);
+			CHECK(box.x0 == 75 + (i - 1) * 167 && box.y0 == 77 && box.y1 == 401, "card %d", i);
+			menu_map_selection_tab(TRUE, FALSE, FALSE, i - 1, &bank);
+			CHECK(bank.x0 + bank.x1 == box.x0 + box.x1 && bank.y1 < box.y0, "off-centre bank %d", i);
+		}
+		pc_menu_map_selection_hit_bounds(&back, &box);
+		CHECK(box.x0 < 400 && box.x1 < 470, "back should precede select");
+		list.focused_child = &rows[1];
+		for (i = 0; i < 3; i++)
+			CHECK(pc_menu_map_selection_button(&screen, _gamepad_binary_button_dpad_right), "right");
+		CHECK((solo ? level_list.first : map_list.first) == 1, "scroll beyond third card");
+		CHECK(pc_menu_map_selection_click(&screen, 55, 200) && list.focused_child == &rows[2], "left arrow");
+		CHECK(pc_menu_map_selection_click(&screen, 580, 200) && list.focused_child == &rows[3], "right arrow");
+		CHECK(pc_menu_map_selection_click(&screen, 410, 54), "custom edition");
+		CHECK(pc_menu_map_selection_click(&screen, 145, 425), "campaign");
+		if (!solo)
+		{
+			map_list.step = MAP_STEP_DIFFICULTIES;
+			rows[3].next = &rows[4];
+			rows[4].name = "list_item_row";
+			rows[4].parent = &list;
+			list.focused_child = &rows[4];
+			map_list.first = 0;
+			CHECK(map_kind_rows_update(&list, &map_list.first, 4, map_difficulty_text) == 3 && rows[4].visible,
+				"Legendary lost when the map page has three cards");
+			CHECK(!pc_menu_map_selection_click(&screen, 55, 200), "hidden arrow");
+			CHECK(!pc_menu_map_selection_button(&screen, _gamepad_binary_button_dpad_right), "difficulty is vertical");
+		}
+	}
+	CASE("back")
+	{
+		struct widget_instance wrapper = { "gametype_select_screen_wrapper" };
+		struct widget_instance header = { "header", &screen };
+		struct widget_instance *root = solo ? &screen : &wrapper;
+
+		if (!solo)
+		{
+			screen.name = "gametype_select_screen";
+			list.name = "gametype_select_list_2";
+			gametype_bank_read(GAMETYPE_BANK_STANDARD);
+			wrapper.child = wrapper.focused_child = &screen;
+			screen.parent = &wrapper;
+		}
+		screen.definition_tag_index = 1;
+		screen.child = &header;
+		header.next = screen.focused_child = &list;
+		list.type = _ui_widget_type_column_list;
+		focus_row(&list, 2);
+		/* (the initializer chose the row before history restored focus to the list) */
+		widget_instance_set_focused_child_by_index(1, root, 1);
+		CHECK(pc_menu_map_selection_button(root, _gamepad_binary_button_dpad_down),
+			"first press after Back was lost");
+		CHECK(focused_row(&list) == 3, "Back lost the selected row");
+	}
 	CASE("empty")
 	{
 		struct widget_instance bar = { "button_bar" }, ok = { "ok" }, back = { "back" };
@@ -235,6 +326,47 @@ static void check_navigation(char const *case_name, boolean solo)
 			CHECK(map_list.kind == (i + 2) % 6, "format after Back");
 		}
 	}
+	CASE("players")
+	{
+		char const *screens[] = { "color_select_screen", "player_profile_manager_screen",
+			"player_2_profile_screen", "player_profile_screen" };
+		short capacity = visible_rows == 5 ? 5 : 11;
+		short s;
+
+		screen.focused_child = &list;
+		profile_list.count = 13;
+		CHECK(menu_player_selection_rows() == capacity, "player rows");
+		CHECK(map_kind_first(17, 18, capacity) == 18 - capacity, "last colour");
+		CHECK(map_kind_first(1, 2, capacity) == 0, "new profile after the only player");
+		for (s = 0; s < 4; s++)
+		{
+			short bottom = 0;
+
+			screen.name = screens[s];
+			CHECK(!pc_menu_map_selection_active(&screen), "player list claimed map tabs");
+			for (i = 0; i < capacity; i++)
+			{
+				rectangle2d box = { 0 };
+
+				rows[i].parent = &list;
+				pc_menu_map_selection_hit_bounds(&rows[i], &box);
+				CHECK(box.y0 > bottom && box.y1 - box.y0 == (capacity == 5 ? 56 : 26), "player row %d", i);
+				CHECK(i || box.y0 == PREVIEW_TOP, "first player row");
+				CHECK(box.x0 == 20 && box.x1 == (capacity == 5 ? 389 : 400), "player target width");
+				bottom = box.y1;
+			}
+			CHECK(bottom == PREVIEW_BOTTOM, "last player row");
+			CHECK(pc_menu_map_selection_scroll(&screen, -50), "wheel through player list");
+			CHECK(focused_row(&list) == capacity - 1, "last visible player row");
+			CHECK((s ? profile_list.first : color_list.first) == (s ? 14 : 18) - capacity,
+				"last colour or create profile");
+			CHECK((s ? profile_list.chosen : color_list.color) == (s ? 13 : 17), "selection before redraw");
+			CHECK(pc_menu_map_selection_scroll(&screen, 1), "second wheel event before redraw");
+			CHECK((s ? profile_list.chosen : color_list.color) == (s ? 12 : 16), "consecutive wheel events");
+			CHECK(pc_menu_map_selection_scroll(&screen, 50), "wheel back");
+			CHECK(focused_row(&list) == 0 && !(s ? profile_list.first : color_list.first), "first player row");
+		}
+	}
 	CASE("pointer")
 	{
 		rectangle2d box = { 0 };
@@ -262,6 +394,22 @@ int main(int argc, char **argv)
 	char const *case_name = argv[1];
 	short kind, chosen, first;
 
+	CASE("progress")
+	{
+		short frame;
+
+		for (frame = 0; frame < 60; frame++)
+		{
+			CHECK(!mcc_progress_menu_flags(1, "mcc_maps\\first", frame), "first");
+			CHECK(mcc_progress_menu_flags(1, "mcc_maps\\second", frame) == 4, "second");
+			CHECK(!mcc_progress_menu_flags(1, "mcc_maps\\third", frame), "third");
+		}
+		CHECK(progress_reads == 3, "%d progress reads for three cards", progress_reads);
+		CHECK(mcc_progress_menu_flags(1, "mcc_maps\\second", 1000) == 4 && progress_reads == 4, "refresh");
+		CHECK(!mcc_progress_menu_flags(2, "mcc_maps\\second", 1001) && progress_reads == 5, "profile change");
+		CHECK(!mcc_progress_menu_flags(NONE, "mcc_maps\\second", 1002) && progress_reads == 5, "no profile");
+		return 0;
+	}
 	CASE("tabs")
 	{
 		for (kind = 0; kind < 6; kind++)
@@ -277,6 +425,13 @@ int main(int argc, char **argv)
 		CHECK(map_kind_tab(MAP_KIND_SINGLEPLAYER, TRUE, TRUE, 1) == MAP_KIND_FIREFIGHT, "solo firefight tab");
 		CHECK(map_kind_tab(MAP_KIND_FIREFIGHT, TRUE, TRUE, 0) == MAP_KIND_SINGLEPLAYER, "solo campaign tab");
 		CHECK(map_kind_tab(MAP_KIND_FIREFIGHT, FALSE, TRUE, 1) == MAP_KIND_MULTIPLAYER, "mp from firefight");
+	}
+	CASE("xbox")
+	{
+		visible_rows = 3;
+		check_navigation(case_name, TRUE);
+		check_navigation(case_name, FALSE);
+		return 0;
 	}
 	for (visible_rows = 5; visible_rows <= 10; visible_rows += 5)
 	{

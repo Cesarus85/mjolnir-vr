@@ -122,7 +122,7 @@ def check_selection(budget, fault=False):
     source = read('port/linux/game/modern_shadows.c')
     code = source[source.index('static int part_count;'):source.index('static int setting(void)')]
     code += function(read('port/linux/game/plasma_lighting.c'), 'plasma_lighting_selected')
-    for name in ('setting', 'modern_shadows_requested_mode', 'modern_shadows_map_loaded', 'modern_shadows_filter',
+    for name in ('setting', 'modern_shadows_set_renderer', 'modern_shadows_soft_available', 'modern_shadows_requested_mode', 'modern_shadows_map_loaded', 'modern_shadows_filter',
                  'forget_shadow_geometry', 'modern_shadows_reset', 'modern_shadows_window',
                  'modern_shadows_submitted', 'modern_shadows_model_slot',
                  'map_for', 'model_map', 'modern_shadows_map', 'modern_shadows_model_mask', 'modern_shadows_selected',
@@ -201,7 +201,7 @@ def test_materials_and_animated_casters():
 
 def test_player_and_npc_held_objects():
     source = read('port/linux/game/modern_shadows.c')
-    code = ''.join(function(source, name) for name in ('unshadowed_object', 'object_model_caster', 'object_casters'))
+    code = ''.join(function(source, name) for name in ('unshadowed_object', 'caster_camouflage', 'object_model_caster', 'object_casters'))
     code += function(read('port/linux/game/modern_spots.inl'), 'flashlight_object_casters')
     status, output = run(build('modern_shadow_objects', (('under_test.inc', code),)), 'objects')
     assert status == 0, output
@@ -213,7 +213,7 @@ def test_owner_receiver_exemption_is_required():
 
 def test_owner_caster_exemption_is_required():
     source = read('port/linux/game/modern_shadows.c')
-    code = ''.join(function(source, name) for name in ('unshadowed_object', 'object_model_caster', 'object_casters'))
+    code = ''.join(function(source, name) for name in ('unshadowed_object', 'caster_camouflage', 'object_model_caster', 'object_casters'))
     code += function(read('port/linux/game/modern_spots.inl'), 'flashlight_object_casters')
     code = code.replace('unshadowed_object(unshadowed_owner, iterator.index)', 'FALSE')
     status, output = run(build('modern_shadow_objects', (('under_test.inc', code),)), 'objects')
@@ -222,7 +222,7 @@ def test_owner_caster_exemption_is_required():
 
 def test_seated_occupant_exemption_is_required():
     source = read('port/linux/game/modern_shadows.c')
-    code = ''.join(function(source, name) for name in ('unshadowed_object', 'object_model_caster', 'object_casters'))
+    code = ''.join(function(source, name) for name in ('unshadowed_object', 'caster_camouflage', 'object_model_caster', 'object_casters'))
     code += function(read('port/linux/game/modern_spots.inl'), 'flashlight_object_casters')
     code = code.replace('unit->unit.parent_seat_index != NONE', 'unit->unit.parent_seat_index == NONE')
     status, output = run(build('modern_shadow_objects', (('under_test.inc', code),)), 'objects')

@@ -1900,6 +1900,15 @@ void draw_bitmap_in_rect(
 	draw_bitmap_rectangle(bitmap, rect, bitmap_rect, clip_rect, argb, FALSE, no_plasma);
 }
 
+/* port: the portrait crop can start below the top of the bitmap */
+void ui_widget_port_draw_portrait(
+	struct bitmap_data *bitmap,
+	rectangle2d *bounds,
+	rectangle2d *source)
+{
+	draw_bitmap_rectangle(bitmap, bounds, source, NULL, 0xFFFFFFFFUL, TRUE, TRUE);
+}
+
 /* port: a section of the lobby's plasma panel */
 void ui_widget_port_draw_panel_section(
 	struct bitmap_data *bitmap,
@@ -3421,6 +3430,11 @@ static void widget_instance_set_focused_child_by_index(
 			}
 			if (index == child_index)
 			{
+				/* port: Back can target the whole map or gametype list. Giving it
+				focus again clears the row its initializer just selected. */
+				if (parent->focused_child == child && child->focused_child &&
+					child->type == _ui_widget_type_column_list && pc_menu_map_selection_active(widget))
+					return;
 				widget_instance_give_focus_directly(widget, child);
 				if (child->parent &&
 					(child->parent->type == _ui_widget_type_spinner_list ||
@@ -5596,8 +5610,9 @@ static wchar_t const *const control_labels[] =
 {
 	L"PAUSE MENU", L"VOTE YES", L"VOTE NO"
 };
-/* port: port/linux/game/menu_functions.c; optional centered PC join legends. */
-boolean menu_functions_glyph_text(struct widget_instance *widget, rectangle2d const *bounds);
+/* port: port/linux/game/menu_functions.c, including the active port message */
+boolean menu_functions_glyph_text(struct widget_instance *widget, rectangle2d const *bounds,
+	struct widget_instance const *message);
 /* port: port/linux/game/custom_edition_menu_gamepad.inl */
 boolean pc_menu_gamepad_help_bounds(struct widget_instance *widget, point2d offset,
 	rectangle2d *bounds, boolean *center);
@@ -5868,8 +5883,8 @@ static void widget_instance_render_text_box(
 	if (mcc_menu_text_draw(widget->definition_tag_index, widget->parameters.text_box.string_list_index,
 		*text, font_index, justification, &color, &bounds, &clip))
 		return;
-	/* port: the feature may center the identified PC join line as one unit. */
-	if (menu_functions_glyph_text(widget, &bounds))
+	/* port: the PC menus draw focused labels and the four-player profile prompts. */
+	if (menu_functions_glyph_text(widget, &bounds, we_are_at_the_main_menu ? ui_widget_port_error_text_box : NULL))
 		return;
 	if (string_has_icons_to_draw(*text))
 		draw_string_and_hack_in_icons(&bounds, &clip, NULL, 0, *text, FALSE);
@@ -6822,6 +6837,21 @@ wchar_t const *ui_widget_port_editor_text(struct widget_instance *widget, short 
 		text = strings == NONE ? NULL : unicode_string_list_get_string(strings, index);
 	}
 	return text ? text : L"";
+}
+
+/* port: a drawn controller prompt replaces the hidden legend and its hit target */
+void ui_widget_port_button_target(struct widget_instance *widget, rectangle2d const *bounds, short button)
+{
+	struct ui_mouse_target *target;
+
+	if (!ui_mouse_noting_targets || widget->disabled || !widget->visible || ui_mouse_target_count >= UI_MOUSE_MAXIMUM_TARGETS)
+		return;
+	target = &ui_mouse_targets[ui_mouse_target_count++];
+	memset(target, 0, sizeof(*target));
+	target->widget = widget;
+	target->bounds = target->icon_bounds = *bounds;
+	target->kind = _ui_mouse_target_button;
+	target->button_index = button;
 }
 
 /* port: the visible editor rows have different bounds from the original widgets */
@@ -10094,6 +10124,17 @@ static void widget_instance_render_recursive(
 		return;
 	}
 	ui_mouse_note_target(widget, definition, offset);
+	/* port: controller prompts use the same targets as the PC footer buttons */
+	if (widget->type == _ui_widget_type_text_box && definition->background_bitmap.index != NONE &&
+		definition->bounds.x1 - definition->bounds.x0 == 128 && definition->bounds.y1 - definition->bounds.y0 == 24)
+	{
+		rectangle2d bounds = definition->bounds;
+
+		offset_rectangle2d(&bounds, offset.x, offset.y);
+		if (pc_menu_controller_prompt(widget, bounds, widget_instance_text_box_is_focused(widget), alpha_modifier,
+			definition->text_label_string_list.index, definition->string_list_index))
+			return;
+	}
 	/* port: the map list and preview share one outline. Keep each row's mouse target. */
 	if (pc_menu_map_selection_draw(widget, offset))
 		return;
@@ -10861,6 +10902,14 @@ static void widget_instance_process_one_event_recursive(
 	boolean event_for_this_widget = widget_takes_events_of_controller(widget, event->controller_index);
 	long audio_feedback = _ui_audio_feedback_none;
 
+	/* port: a controller shortcut owns the press before the focused child can act on it */
+	if (event_for_this_widget && !widget->parent && event->type == _event_type_button &&
+		event->data.button.value == 1 && (event->data.button.physical ||
+			event->data.button.index == _gamepad_analog_button_y || event->data.button.index == _gamepad_analog_button_x) &&
+		pc_menu_controller_button(widget, event->data.button.index, event->controller_index,
+			event->data.button.physical, return_widget_deleted))
+		return;
+
 	match_assert(
 		"c:\\halo\\SOURCE\\interface\\ui_widget.c",
 		3067,
@@ -11034,6 +11083,14 @@ static void widget_instance_process_one_event_recursive(
 		{
 			event_handled = pc_menu_map_selection_button(widget,
 				event->data.stick.y == SHORT_MIN ? _widget_event_dpad_down : _widget_event_dpad_up);
+		}
+		/* port: the Xbox cards scroll horizontally */
+		else if (event_for_this_widget && !event_handled && !widget->parent &&
+			event->type == _event_type_left_stick &&
+			(event->data.stick.x == SHORT_MIN || event->data.stick.x == SHORT_MAX))
+		{
+			event_handled = pc_menu_map_selection_button(widget,
+				event->data.stick.x == SHORT_MIN ? _widget_event_dpad_left : _widget_event_dpad_right);
 		}
 		if (event_for_this_widget && event->type == _event_type_button &&
 			event->data.button.index == _gamepad_analog_button_a && event->data.button.value == 1)

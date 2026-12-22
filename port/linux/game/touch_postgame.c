@@ -12,7 +12,7 @@ CONTINUE (the host's only) and LEAVE, and a tap on one presses it for the
 report. They show when the touch controls would (input.touch_controls,
 touch_input.c): on a touchscreen, with "auto", the default, while no
 controller is connected, and with "on" also with one. Otherwise (a
-controller, "off", no touchscreen) the prompt is drawn as on the Xbox.
+controller, "off", no touchscreen) the report draws its menu prompts.
 In a network game whose text chat shows, CHAT, left of them, begins a chat
 line on Android's keyboard (network_chat.c); while one is typed, a tap
 presses no button.
@@ -25,6 +25,8 @@ presses no button.
 #include "text/draw_string.h"
 #include "network_chat.h"
 #include "touch_postgame.h"
+#include "menu_button_glyphs.h"
+#include "menu_map_vote.h"
 
 /* ---------- constants */
 
@@ -127,6 +129,11 @@ boolean touch_postgame_draw(
 			-render.camera.viewport_bounds.x0,
 			-render.camera.viewport_bounds.y0);
 		draw_quad(&button, fill);
+		/* (CHAT is touch-only) */
+		if (index != _touch_postgame_chat && menu_xbox_prompts() &&
+			menu_xbox_prompt(button, index == _touch_postgame_continue ? _gamepad_analog_button_a :
+				_gamepad_analog_button_b, 0, labels[index], FALSE, color->alpha, MENU_PANEL_CENTER))
+			continue;
 		text = button;
 		text.y0 = (short)(button.y0 + (button.y1 - button.y0 - TOUCH_POSTGAME_LINE_HEIGHT) / 2);
 		text.y1 = (short)(text.y0 + TOUCH_POSTGAME_LINE_HEIGHT);

@@ -6,8 +6,8 @@ The native ports' settings (port_config.h), parsed with tomlc17
 type, default, the HALO_* environment variable that overrides it and the
 comment written into a new file. The file is read once, on the first
 question; unknown keys and values of the wrong type are reported in the log
-and the defaults used instead, and the file itself is never rewritten once
-it exists, so that the player's edits and comments stay.
+and the defaults used instead. Only missing settings, migrations and
+changes saved in the menus rewrite an existing file.
 */
 
 #include "platform.h"
@@ -194,17 +194,17 @@ static const struct config_setting config_settings[] =
 		"PlayStation: ps_classic, ps_gems, ps_dark_gems, ps_modern.\n"
 		"Switch: switch_classic, switch_gems, switch_modern. Controllers require high_res_hud.\n"
 		"keyboard selects binding-aware gameplay keycaps independently of high_res_hud." },
-	{ "display.menu_button_glyphs", _config_boolean, "false", "HALO_MENU_BUTTON_GLYPHS", _environment_value, _platform_all,
+	{ "display.menu_button_glyphs", _config_boolean, "true", "HALO_MENU_BUTTON_GLYPHS", _environment_value, _platform_all,
 		"Use Xbox or PlayStation dark gems, Switch gems or keyboard keycaps in PC menus." },
 	{ "display.map_selection_layout", _config_string, MAP_SELECTION_LAYOUT, "HALO_MAP_SELECTION_LAYOUT", _environment_value, _platform_all,
-		"Load Level, Select Map, Select Gametype and Edit Gametypes. original lists ten names, filmstrip shows five rows with pictures." },
+		"Levels, maps, gametypes, profiles and multiplayer colours. original lists names, filmstrip shows five rows with pictures, xbox shows three cards." },
 	{ "display.map_thumbnail_style", _config_string, "\"default\"", "HALO_MAP_THUMBNAIL_STYLE", _environment_value, _platform_all,
-		"Pictures in lobbies, voting and the original map selection layout. default fades the picture into the panel.\n"
+		"Pictures in lobbies, voting and the original and xbox map selection layouts. default fades the picture into the panel.\n"
 		"original shows a smaller picture with a thin border." },
-	{ "display.keyboard_glyphs", _config_boolean, "false", "HALO_KEYBOARD_GLYPHS", _environment_value, _platform_all,
-		"With auto button detection on, show binding-aware gameplay keycaps after\n"
-		"keyboard/mouse activity. Off preserves existing prompts. Manual keyboard\n"
-		"style works with detection off. Menu legends require menu_button_glyphs." },
+	{ "display.keyboard_glyphs", _config_boolean, "true", "HALO_KEYBOARD_GLYPHS", _environment_value, _platform_all,
+		"Show keyboard bindings when a keyboard is detected and player one has\n"
+		"no controller. With automatic detection off, choose the keyboard style\n"
+		"manually. Menu legends require menu_button_glyphs." },
 	{ "display.hud_bumper_style", _config_string, "\"original\"", "HALO_HUD_BUMPER_STYLE", _environment_value, _platform_all,
 		"Xbox Classic, Gems and Dark Gems bumpers: original (black/white) or modern\n"
 		"(LB/RB). Shared by local players, including automatic button detection.\n"
@@ -212,6 +212,9 @@ static const struct config_setting config_settings[] =
 	{ "input.auto_button_detection", _config_boolean, "true", "HALO_AUTO_BUTTON_DETECTION", _environment_value, _platform_all,
 		"Limit Button Style to the assigned controller's family. Unknown devices\n"
 		"keep the manual choice. Device detection itself is always available." },
+	{ "input.controller_navigation", _config_boolean, "true", "HALO_CONTROLLER_NAVIGATION", _environment_value, _platform_all,
+		"Show controller shortcuts in PC menus while a controller is connected,\n"
+		"or always when Auto Button Detection is off." },
 	{ "input.controller_p1", _config_string, "\"\"", "HALO_CONTROLLER_P1", _environment_value, _platform_all,
 		"P1 custom controller layout; empty uses the profile. Edit in Gamepads >\n"
 		"Button Remapping. v3: stores 26 physical-button names, including unbound.\n"
@@ -744,13 +747,13 @@ static const struct config_setting config_settings[] =
 	{ "network.block_mouse_aim_assist", _config_boolean, "false", "HALO_NET_BLOCK_MOUSE_AIM_ASSIST", _environment_value,
 		_platform_all, "Host: disable optional mouse magnetism for mouse/keyboard players. Controllers and touch keep their own assist." },
 	{ "network.shield_effects", _config_string, "\"stock\"", "HALO_NET_SHIELD_EFFECTS", _environment_value, _platform_all,
-		"Host: the shield effects every player of a network game sees, whatever\n"
-		"their own: \"stock\", \"glow\", \"light_show\", \"overshield\",\n"
-		"\"glow_overshield\" or \"light_show_overshield\" (display.shield_glow,\n"
-		"its light_show intensity, display.overshield_effect); \"players\": not\n"
-		"synced, each player sees their own settings'. An online co-op game is\n"
-		"always each player's own. SHIELD EFFECTS in Server Setup > Player\n"
-		"Options writes its choice here." },
+		"Glow & Overshield in Server Setup > Player Options > Shield Effects.\n"
+		"Choose \"stock\", \"glow\", \"light_show\", \"overshield\", \"glow_overshield\"\n"
+		"or \"light_show_overshield\" for everyone. With \"players\" or in co-op,\n"
+		"each player chooses their own glow and overshield. Shield Look is separate." },
+	{ "network.allow_shield_look", _config_boolean, "false", "HALO_NET_ALLOW_SHIELD_LOOK", _environment_value, _platform_all,
+		"Allow each player to use display.shield_look in multiplayer. Otherwise\n"
+		"everyone sees Classic. Co-op always uses each player's own choice." },
 	{ "network.fire_origins", _config_boolean, "true", "HALO_NET_FIRE_ORIGINS", _environment_value, _platform_all,
 		"Host: whether a reported hit the shooter's camera had no line of sight\n"
 		"to may still count from where their machine says the shot left, when\n"
@@ -907,7 +910,8 @@ static const struct config_setting config_settings[] =
 		"Detailed sun shadows extend to 4, 8, 12, 16 or 20 world units. Applies on the next map load." },
 	{ "display.modern_shadows", _config_string, "\"off\"", "HALO_MODERN_SHADOWS", _environment_value, _platform_desktop,
 		"Rendered shadows for up to eight enabled dynamic lights: \"off\",\n"
-		"\"hard\" or \"soft\". Changes apply on the next map load. Desktop only." },
+		"\"hard\" or \"soft\". AMD GPUs temporarily use Hard for Soft.\n"
+		"Changes apply on the next map load. Desktop only." },
 	{ "display.soft_shadow_filter", _config_string, "\"pcss\"", "HALO_SOFT_SHADOW_FILTER", _environment_value, _platform_desktop,
 		"Soft shadows use a full blocker search (\"pcss\") or fewer samples (\"fast\"). Applies on map load." },
 	{ "display.plasma_occlusion", _config_boolean, "false", "HALO_PLASMA_OCCLUSION", _environment_value, _platform_desktop,
@@ -957,11 +961,10 @@ static const struct config_setting config_settings[] =
 		"times as far, and at full strength from a third of the flare).\n"
 		"In a network game, the host's network.shield_effects decides, unless\n"
 		"it is \"players\" (each player's own) or the game is co-op." },
-	{ "display.shield_color", _config_string, "\"default\"", "HALO_SHIELD_COLOR", _environment_value, _platform_all,
-		"Your energy shield's color, as this machine draws it: \"default\" (the\n"
-		"shield's own) or a multiplayer armor color: white, black, red, blue,\n"
-		"gray, yellow, green, pink, purple, cyan, cobalt, orange, teal, sage,\n"
-		"brown, tan, maroon or salmon." },
+	{ "display.shield_look", _config_string, "\"classic\"", "HALO_SHIELD_LOOK", _environment_value, _platform_all,
+		"\"classic\" keeps the map's shields. \"classic_with_sprinkles\" (Enhanced)\n"
+		"adds a flare, electrical arcs and a recharge animation to stock player\n"
+		"shields. In multiplayer the host controls network.allow_shield_look." },
 
 	{ "game.unlock_all_levels", _config_boolean, "false", "HALO_UNLOCK_ALL_LEVELS", _environment_value, _platform_all,
 		"true: a profile made from now on starts with every campaign level\n"
@@ -2100,6 +2103,9 @@ static void config_append_setting(struct config_text *text, const struct config_
 	config_append(text, buffer);
 }
 
+/* marks files created or upgraded since the HDR controls were withdrawn */
+#define CONFIG_SDR_DEFAULTS "# OpenCE: SDR defaults applied"
+
 /* the file with every setting of this build at its default */
 static char *config_default_text(void)
 {
@@ -2107,6 +2113,7 @@ static char *config_default_text(void)
 	char section[32] = "";
 	size_t index;
 
+	config_append(&text, CONFIG_SDR_DEFAULTS "\n");
 #ifdef HALO_ANDROID
 	config_append(&text,
 		"# Halo settings\n"
@@ -2649,7 +2656,7 @@ static const struct
 		"ps_classic", "ps_gems", "ps_dark_gems", "ps_modern", "switch_classic", "switch_gems", "switch_modern", "keyboard", NULL }, NULL },
 	{ "display.hud_button_style_xbox", { "classic", "gems", "menu_gems", "dark_gems", "xbox_modern", NULL }, NULL },
 	{ "display.hud_bumper_style", { "original", "modern", NULL }, NULL },
-	{ "display.map_selection_layout", { "original", "filmstrip", NULL }, NULL },
+	{ "display.map_selection_layout", { "original", "filmstrip", "xbox", NULL }, NULL },
 	{ "display.map_thumbnail_style", { "default", "original", NULL }, NULL },
 	{ "display.hud_button_style_ps", { "ps_classic", "ps_gems", "ps_dark_gems", "ps_modern", NULL }, NULL },
 	{ "display.hud_button_style_switch", { "switch_classic", "switch_gems", "switch_modern", NULL }, NULL },
@@ -2658,8 +2665,7 @@ static const struct
 	{ "display.scoreboard_team_layout", { "teams", "score", NULL }, NULL },
 	{ "display.chat_style", { "colors", "white", NULL }, NULL },
 	{ "display.shield_glow_intensity", { "default", "light_show", NULL }, NULL },
-	{ "display.shield_color", { "default", "white", "black", "red", "blue", "gray", "yellow", "green", "pink",
-		"purple", "cyan", "cobalt", "orange", "teal", "sage", "brown", "tan", "maroon", "salmon", NULL }, NULL },
+	{ "display.shield_look", { "classic", "classic_with_sprinkles", NULL }, NULL },
 	{ "audio.resampler", { "xbox", "sinc", "linear", NULL }, NULL },
 	{ "audio.voice_chat", { "push_to_talk", "open_mic", "off", NULL }, NULL },
 	{ "input.touch_controls", { "auto", "on", "off", NULL }, NULL },
@@ -2905,6 +2911,116 @@ static void config_apply_server_mode(void)
 }
 #endif
 
+/* tomlc17 counts columns in bytes, after any leading UTF-8 BOM */
+static char *config_value_position(char *text, toml_datum_t value)
+{
+	char *line = text;
+	int number;
+
+	if (!strncmp(line, "\xEF\xBB\xBF", 3))
+		line += 3;
+	for (number = 1; number < value.lineno && line; number++)
+	{
+		line = strchr(line, '\n');
+		if (line)
+			line++;
+	}
+	if (!line || value.colno < 1 || (size_t)value.colno > strcspn(line, "\n"))
+		return NULL;
+	return line + value.colno - 1;
+}
+
+/* config_add_missing saves controller_navigation, marking the one-time upgrade */
+static void config_enable_glyphs(char *text, toml_datum_t table)
+{
+	static const char *const names[] = {
+		"display.menu_button_glyphs", "display.keyboard_glyphs", "input.auto_button_detection"
+	};
+	size_t index;
+
+	if (toml_seek(table, "input.controller_navigation").type != TOML_UNKNOWN)
+		return;
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++)
+	{
+		toml_datum_t value = toml_seek(table, names[index]);
+		char *position;
+
+		if (value.type != TOML_BOOLEAN || value.u.boolean)
+			continue;
+		position = config_value_position(text, value);
+		/* (keep the other values' positions, comments and line endings intact) */
+		if (position && !strncmp(position, "false", 5))
+		{
+			memcpy(position, "true ", 5);
+			config_values[config_setting_index(names[index])].boolean = 1;
+		}
+	}
+}
+
+/* the scene and window have separate HDR switches. Keep later manual edits
+and one-run environment overrides while the menu controls are unavailable. */
+static char *config_reset_hdr(char *text, toml_datum_t table, int can_write)
+{
+	static const char *const names[] = { "display.hdr", "display.hdr_output" };
+	char *positions[2], *updated, *start = text;
+	const char *line;
+	size_t index, count = 0;
+
+	if (!strncmp(start, "\xEF\xBB\xBF", 3))
+		start += 3;
+	/* (players may have added their own comments above the marker) */
+	for (line = start; *line; line += strcspn(line, "\n"))
+	{
+		line += strspn(line, " \t\r\n");
+		if (*line != '#')
+			break;
+		if (!strncmp(line, CONFIG_SDR_DEFAULTS, sizeof(CONFIG_SDR_DEFAULTS) - 1))
+			return NULL;
+	}
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++)
+	{
+		struct config_value *value = &config_values[config_setting_index(names[index])];
+
+		if (value->boolean)
+		{
+			char *position = config_value_position(text, toml_seek(table, names[index]));
+
+			value->boolean = 0;
+			if (position && !strncmp(position, "true", 4))
+				positions[count++] = position;
+			else
+				can_write = 0;
+		}
+	}
+	if (!can_write)
+		return NULL;
+
+	/* ("false" takes one more byte than "true". Change the later value
+	first so both positions still refer to the parsed text.) */
+	updated = malloc(strlen(text) + sizeof(CONFIG_SDR_DEFAULTS "\n") + count);
+	if (!updated)
+		return NULL;
+	strcpy(updated, text);
+	if (count == 2 && positions[0] > positions[1])
+	{
+		char *first = positions[1];
+
+		positions[1] = positions[0];
+		positions[0] = first;
+	}
+	while (count)
+	{
+		char *position = updated + (positions[--count] - text);
+
+		memmove(position + 5, position + 4, strlen(position + 4) + 1);
+		memcpy(position, "false", 5);
+	}
+	start = updated + (start - text);
+	memmove(start + sizeof(CONFIG_SDR_DEFAULTS), start, strlen(start) + 1);
+	memcpy(start, CONFIG_SDR_DEFAULTS "\n", sizeof(CONFIG_SDR_DEFAULTS));
+	return updated;
+}
+
 static void config_load(void)
 {
 	char path[1024];
@@ -2972,15 +3088,9 @@ static void config_load(void)
 		}
 		if (result.ok)
 		{
-			char *completed;
+			char *upgraded;
+			int can_write = !skipped && !config_answer_only;
 
-			if (joined && !skipped && !config_answer_only)
-			{
-				if (config_write_file(path, text))
-					platform_log("settings: joined the sections %s had twice", path);
-				else
-					platform_log("settings: cannot write %s", path);
-			}
 			for (index = 0; index < NUMBER_OF_CONFIG_SETTINGS; index++)
 				config_set_from_file(&config_values[index], &config_settings[index], result.toptab);
 #if !defined(HALO_ANDROID) && !defined(HALO_WEB)
@@ -2991,17 +3101,25 @@ static void config_load(void)
 			platform_log("settings: %s", path);
 			/* (a file with lines skipped is left as the player wrote it, to
 			be fixed) */
+			if (can_write)
+				config_enable_glyphs(text, result.toptab);
+			upgraded = config_reset_hdr(text, result.toptab, can_write);
 			if (skipped)
 			{
 				platform_log("settings: %d line%s of config.toml skipped; every other setting in it is used", skipped,
 					skipped == 1 ? "" : "s");
 			}
-			else if (!config_answer_only)
+			else if (can_write)
 			{
-				completed = config_add_missing(text, result.toptab);
-				if (completed && !config_write_file(path, completed))
+				const char *current = upgraded ? upgraded : text;
+				char *completed = config_add_missing(current, result.toptab);
+
+				if ((completed || upgraded || joined) && !config_write_file(path, completed ? completed : current))
 					platform_log("settings: cannot write %s", path);
+				else if (joined)
+					platform_log("settings: joined the sections %s had twice", path);
 				free(completed);
+				free(upgraded);
 			}
 		}
 		else

@@ -4,6 +4,10 @@
 #define MODERN_SHADOWS_H
 
 void modern_shadows_map_loaded(int gameplay);
+#ifndef HALO_GLES
+void modern_shadows_set_renderer(const char *vendor, const char *renderer);
+#endif
+int modern_shadows_soft_available(void);
 int modern_shadows_requested_mode(void);
 int modern_shadows_prepare_loaded_map(void);
 void modern_shadows_prepare(int primary);
@@ -91,14 +95,14 @@ void modern_environment_dispose(void);
 /* Read the already-interpolated pose through the first-person owner's
    private remapping tables. 0 means absent, -1 means unsupported. */
 int modern_shadows_viewmodel(int hands, long *model, long *owner,
-    struct real_matrix4x3 *nodes);
+    struct real_matrix4x3 *nodes, float *camouflage);
 
 /* Meshes are immutable until reset. Matrices are column-major world poses;
    each draw copies them, so no borrowed object state survives the frame. */
 int modern_shadow_mesh_create(const struct modern_shadow_vertex *vertices, int vertex_count,
 	const unsigned short *indices, int index_count, int model);
 int modern_shadow_draw(int mesh, const float *matrices, int node_count,
-	const void *alpha_texture, const float uv_transform[8], int views);
+	const void *alpha_texture, const float uv_transform[8], int views, float camouflage);
 int modern_shadow_begin(int slot, const float position[3], float radius, int soft);
 int modern_shadow_end(int view_receiver);
 void modern_shadow_preload(int sunlight, int distant_sun, int fixtures, long sun_detail_range, int cheaper_filter);

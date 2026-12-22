@@ -87,8 +87,13 @@ ninja) and these items:
   The option `--android-ndk` selects a different NDK.
 - CMake, and a JDK 17 or later for Gradle.
 - A network connection for the first build. `configure.py` downloads musl
-  1.2.5 and SDL 3.4.16 to `build/android/third_party`. Gradle downloads the
-  Android Gradle Plugin.
+  1.2.5 and SDL 3.4.16 to `build/android/third_party`. If the official
+  musl download fails, the build tries Buildroot, Alpine and MacPorts in
+  order. It checks the pinned SHA-256 before extracting a downloaded or
+  cached archive. Gradle downloads the Android Gradle Plugin.
+
+By default, `configure.py` looks for an Android NDK. Use `--android=on`
+to require Android setup to succeed or `--android=off` to skip it.
 
 On Windows, build in WSL2 (Ubuntu 24.04). The Android build does not run
 on Windows itself. Enter
@@ -241,7 +246,7 @@ Bluetooth or USB keyboard types into the names in the same way, with or
 without Android's keyboard (`port/linux/src/sdl_platform.c`, "the system's
 on-screen keyboard").
 
-In a network game, the touch controls' D-pad Up brings up Android's keyboard
+In a network game, the touch controls' Chat button brings up Android's keyboard
 to type a text chat line to all the players: Enter sends the line, and back
 (or a tap on the game above the keyboard) cancels it. The touch controls
 hide while it is up. As for a name, the line is typed as a visible password
@@ -276,7 +281,8 @@ controller for player 1. With the default buttons of the profile:
 | Crouch, Zoom | left and right stick clicks |
 | Light, Gren. type | white, black |
 | Pause, Back | start, back |
-| Up, Down, Left, Right | D-pad (in a network game, Up brings up Android's keyboard for a text chat line) |
+| Chat | D-pad Up: in a network game, brings up Android's keyboard for a text chat line |
+| Down, Left, Right | shown for assigned actions (e.g. Left switches grenades with Fishsticks). "D-pad buttons" in General shows all three |
 
 The names on the buttons follow the profile's "Button layout" (Settings >
 Gamepads): with "Swap triggers", the right trigger's button says "Grenade".
@@ -316,7 +322,9 @@ The buttons at the top of the screen:
     (off by default), a floating move stick (off by default: the stick goes
     where your thumb lands in the lower left of the screen), the opacity of
     the controls (5% to 100%), "Held buttons don't aim" (off by default: a finger
-    that swipes from a button only holds it),
+    that swipes from a button only holds it), "D-pad buttons" (off by default,
+    unused directions stay hidden unless you moved, resized or copied one
+    in an older layout),
     "Hide or add buttons" (hide a button, add a copy of a
     button) and "Edit buttons size".
   - "Edit buttons layout": drag the controls, and the "Options" button

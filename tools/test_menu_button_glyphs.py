@@ -1,4 +1,4 @@
-"""Production menu rendering: opt-in boundaries, fitting, fallback and state."""
+"""Production menu rendering, shortcut dispatch, fitting, fallback and state."""
 import re
 from pathlib import Path
 from harness import function
@@ -44,7 +44,60 @@ static real_argb_color current_color={.5f,.2f,.3f,.4f};
 static real bx,by,bw,bh,tx,ty,ts;
 static wchar_t last_text[32];
 static struct dynamic_screen_vertex drawn[4];
-int config_boolean(char const *n){assert(!strcmp(n,"display.menu_button_glyphs"));return enabled;}
+enum { _gamepad_analog_button_a, _gamepad_analog_button_b };
+static int prompts;
+static short right_edge;
+enum { MENU_PANEL_LEFT, MENU_PANEL_CENTER, MENU_PANEL_RIGHT };
+static int cards,disconnect;
+static int menu_xbox_selection(void){return cards;}
+boolean menu_button_glyph_keyboard_active(short port);
+static wchar_t legend[64];
+static void menu_panel_name(rectangle2d const *r,wchar_t const *text,short alignment,real scale,pixel32 color,boolean caps,boolean selected){
+ assert(alignment==MENU_PANEL_LEFT && caps && scale>0 && scale<=1 && color==0x7f2896ffUL);
+ assert(r->x0<r->x1 && wcslen(text)*8*scale<=r->x1-r->x0+.01f);
+ if(!wcscmp(text,L"=CONTINUE")){
+  assert(!prompts && (keyboard ? !wcscmp(last_text,L"Enter") : observed_slot==0));
+  if(disconnect)assert(r->x0>192 && r->x1<=432 && r->y0==310 && r->y1==330);
+  else assert(r->x1==610);
+  right_edge=r->x0;
+ }
+ if(!wcscmp(text,L"=LEAVE")){
+  assert(prompts ? r->x1<right_edge : r->x1==610);
+  assert(keyboard ? !wcscmp(last_text,L"Esc") : observed_slot==1);
+ }
+ wcscpy(legend,text);prompts++;
+}
+static short menu_panel_width(wchar_t const *text,boolean large,real scale){
+ return (short)(wcslen(text)*8);
+}
+static short menu_panel_text(rectangle2d const *r,wchar_t const *text,boolean large,boolean centered,real scale,pixel32 color){
+ if(disconnect && r->x0==192){
+  assert(centered && r->x1==432 && r->y0==310 && r->y1==330 && !wcscmp(text,L"CONTINUE"));
+  return ++prompts;
+ }
+ assert(r->x0>244 && r->x1<=610 && (color>>24)==127);
+ if(!wcscmp(text,L"LEAVE")){
+  assert(!prompts && (keyboard ? !wcscmp(last_text,L"Esc") : observed_slot==1));
+  right_edge=r->x0;
+ }else{
+  assert(!wcscmp(text,L"CONTINUE"));
+  if(disconnect)assert(!prompts && r->x1<=432 && r->y0==310 && r->y1==330);
+  else assert(prompts==1 && r->x1<right_edge);
+  assert(keyboard ? !wcscmp(last_text,L"Enter") : observed_slot==0);
+ }
+ return ++prompts;
+}
+static int automatic=1,navigation=1,connected,second;
+static unsigned long changes;
+static int reads;
+unsigned long config_changes(void){return changes;}
+int keyboard_prompt_pad_connected(short p){return (connected && p==0) || (second && p==1);}
+int config_boolean(char const *n){
+ reads++;
+ if(!strcmp(n,"input.controller_navigation"))return navigation;
+ if(!strcmp(n,"input.auto_button_detection"))return automatic;
+ assert(!strcmp(n,"display.menu_button_glyphs"));return enabled;
+}
 char const *config_string(char const *n){assert(!strcmp(n,"display.menus"));return menus;}
 static int keyboard_prompt_enabled(short p){observed_port=p;return keyboard;}
 static int controller_button_style_for_port(short p){observed_port=p;return style_choice;}
@@ -77,7 +130,7 @@ struct bitmap_data *hud_hires_button_bitmap(short s,short slot){assert(s<3&&slot
 static struct bitmap_data *controller_glyph_bitmap(short s,short slot,real_rectangle2d *uv){
  assert(s>=0&&s<=10&&slot>=0&&slot<8);
  if(s<3){assert(slot==4||slot==5);if(!modern_bumpers)return NULL;}
- observed_slot=slot;legacy_bitmap=0;uv->x0=uv->y0=.25f;uv->x1=.75f;uv->y1=.875f;return fail?NULL:&bitmap;}
+ observed_slot=slot;legacy_bitmap=0;uv->x0=uv->y0=.25f;uv->x1=.75f;uv->y1=.875f;return fail==1 || (fail==4 && slot==0) ? NULL : &bitmap;}
 static void rasterizer_psuedo_dynamic_screen_quad_draw(struct rasterizer_dynamic_screen_geometry_parameters *p,
  struct dynamic_screen_vertex *v){assert(p->map[0]==&bitmap&&!p->framebuffer_blend_function);memcpy(drawn,v,sizeof(drawn));quads++;}
 """ + (ROOT/'port/linux/game/hud_button_layout.h').read_text() + source + r"""
@@ -87,10 +140,20 @@ static void restored(void){
 int main(void){
  rectangle2d box={100,80,120,106},clip={0,0,640,480},cursor;
  short b,s;int before;
- assert(!wcscmp(menu_button_glyph_join_hint(0,0),L""));
- assert(!wcscmp(menu_button_glyph_join_hint(1,0),L"SPACE: join"));
+ assert(!menu_controller_navigation(0));
+ before=reads;
+ connected=1;assert(menu_controller_navigation(0)&&!menu_controller_navigation(1));
+ connected=0;assert(!menu_controller_navigation(0));assert(reads==before);
+ navigation=0;connected=1;changes++;assert(!menu_controller_navigation(0));
+ automatic=0;changes++;assert(!menu_controller_navigation(0));
+ navigation=1;changes++;assert(menu_controller_navigation(1)&&!menu_controller_navigation(4));
+ menus="xbox";changes++;assert(!menu_controller_navigation(0));menus="pc";automatic=1;changes++;
+ connected=0;assert(menu_join_controller(0)==NONE);
+ second=1;assert(menu_join_controller(0)==1&&menu_join_controller(2)==1);
+ connected=1;assert(menu_join_controller(1)==1&&menu_join_controller(3)==0);
+ navigation=0;changes++;assert(menu_join_controller(1)==NONE);
+ navigation=1;automatic=0;second=0;changes++;assert(menu_join_controller(3)==3);
  enabled=0;assert(!menu_button_glyph_draw(0,0,&box,0,0x80ffffff));
- assert(!wcscmp(menu_button_glyph_join_hint(0,0),L"ENTER: select    ESC: back"));
  enabled=1;menus="xbox";assert(!menu_button_glyph_draw(0,0,&box,0,0x80ffffff));
  menus="pc";assert(!menu_button_glyph_draw(-1,0,&box,0,0));assert(!menu_button_glyph_draw(4,0,&box,0,0));
  assert(!menu_button_glyph_draw(0,-1,&box,0,0));assert(!menu_button_glyph_draw(0,4,&box,0,0));
@@ -121,7 +184,7 @@ int main(void){
  fail=2;assert(menu_button_glyph_draw(1,0,&box,&clip,0x80ffffff));restored();fail=0;
  cursor=box;assert(menu_button_glyph_inline(0,1,&cursor));assert(cursor.x0==146&&bx==104&&bw==42);restored();
  assert(!menu_button_glyph_inline(18,1,&cursor));assert(cursor.x0==146);
- keyboard=0;assert(!wcscmp(menu_button_glyph_join_hint(1,0),L"SPACE: join    ENTER: select    ESC: back"));
+ keyboard=0;
  for(s=0;s<11;s++)for(b=0;b<4;b++){
   style_choice=s;assert(menu_button_glyph_draw(b,3,&box,&clip,0x80ffffff));assert(observed_port==3);
   assert(drawn[0].position.x>=100&&drawn[2].position.x<=120&&drawn[0].position.y>=80&&drawn[2].position.y<=106);
@@ -140,28 +203,228 @@ int main(void){
    assert(drawn[0].position.x+drawn[2].position.x==224&&drawn[0].position.y+drawn[2].position.y==176);
   }
  }
+ for(b=0;b<4;b++){
+  static const short slots[]={5,4,6,7};
+  keyboard=1;before=quads;menu_controller_page_glyph(b>=2,b&1,0,112,88,0x80ffffff);
+  assert(quads==before+1&&observed_slot==slots[b]);
+  assert(drawn[0].position.x+drawn[2].position.x==224&&drawn[0].position.y+drawn[2].position.y==176);
+ }
+ keyboard=0;
  fail=1;before=quads;assert(!menu_button_glyph_draw(0,0,&box,0,0));assert(quads==before);
  fail=0;box.x1=355;box.y1=110;
+ enabled=0;before=quads;assert(menu_button_glyph_join_draw(L"Press %a-button to Join",0,&box));
+ assert(quads==before+1);enabled=1;navigation=0;changes++;
  for(keyboard=0;keyboard<2;keyboard++){
   text_runs=0;assert(menu_button_glyph_join_draw(L"Press %a-button to Join",0,&box));restored();
   assert(text_runs==2&&(text_left+text_right)*.5f==227.5f);
  }
  assert(!menu_button_glyph_join_draw(L"No icon",0,&box));
  assert(!menu_button_glyph_join_draw(L"Press %a-button %b-button",0,&box));
- menus="xbox";assert(!menu_button_glyph_join_draw(L"Press %a-button to Join",0,&box));restored();
+ keyboard=1;prompts=0;
+ assert(menu_postgame_prompts(TRUE,410,.5f) && prompts==2);restored();
+ enabled=0;assert(!menu_postgame_prompts(TRUE,410,.5f));enabled=1;
+ keyboard=0;navigation=1;automatic=1;connected=0;second=1;changes++;
+ prompts=0;before=quads;
+ assert(menu_postgame_prompts(FALSE,410,.5f) && prompts==1 && observed_port==1);
+ assert(quads==before+1 && drawn[0].color==0x7fffffffUL);restored();
+ prompts=0;assert(menu_postgame_prompts(TRUE,410,.5f) && prompts==2);
+ fail=1;prompts=0;assert(!menu_postgame_prompts(TRUE,410,.5f) && !prompts);
+ fail=4;before=quads;
+ assert(!menu_postgame_prompts(TRUE,410,.5f) && !prompts && quads==before);
+ assert(menu_postgame_prompts(FALSE,410,.5f) && prompts==1);fail=0;
+ cards=1;prompts=0;
+ assert(menu_postgame_prompts(TRUE,410,.5f) && prompts==2 && !wcscmp(legend,L"=LEAVE"));restored();
+ second=0;keyboard=1;prompts=0;
+ assert(menu_postgame_prompts(FALSE,410,.5f) && prompts==1);restored();
+ prompts=0;assert(menu_postgame_prompts(TRUE,410,.5f) && prompts==2);restored();
+ {
+  rectangle2d footer={380,415,508,439};
+  assert(menu_xbox_prompt(footer,0,0,L"OK",FALSE,.5f,MENU_PANEL_CENTER) && !wcscmp(legend,L"=OK"));
+  assert(menu_xbox_prompt(footer,1,0,L"CANCEL",TRUE,.5f,MENU_PANEL_CENTER) && !wcscmp(legend,L"=CANCEL"));
+  assert(menu_xbox_prompt(footer,2,0,L"BACKSPACE",FALSE,.5f,MENU_PANEL_LEFT) && !wcscmp(legend,L"=BACKSPACE"));
+  assert(!wcscmp(last_text,L"Del"));restored();
+ }
+ {
+  rectangle2d dismiss={192,310,432,330};
+  disconnect=1;
+  for(cards=0;cards<=1;cards++){
+   keyboard=1;second=0;prompts=0;before=backgrounds;
+   assert(menu_error_prompt(dismiss,FALSE) && prompts==1 && backgrounds==before+1);restored();
+   if(cards)assert(!wcscmp(legend,L"=CONTINUE"));
+   keyboard=0;second=1;prompts=0;before=quads;
+   assert(menu_error_prompt(dismiss,FALSE) && prompts==1 && observed_port==1 && quads==before+1);
+   assert(drawn[0].position.y>=310 && drawn[2].position.y<=330);restored();
+   prompts=0;fail=4;assert(!menu_error_prompt(dismiss,FALSE) && !prompts);fail=0;
+   enabled=0;assert(!menu_error_prompt(dismiss,FALSE) && !prompts);
+   assert(menu_error_prompt(dismiss,TRUE) && prompts==1);enabled=1;
+   for(s=0;s<=10;s++){
+    style_choice=s;prompts=0;before=quads;
+    assert(menu_error_prompt(dismiss,TRUE) && prompts==1 && observed_port==1 && quads==before+1);
+    restored();
+   }
+   menus="xbox";changes++;prompts=0;assert(!menu_error_prompt(dismiss,TRUE)&&!prompts);
+   menus="pc";changes++;
+  }
+  disconnect=0;cards=1;
+ }
+ keyboard=0;second=1;
+ menus="xbox";changes++;assert(!menu_postgame_prompts(TRUE,410,.5f));
+ assert(!menu_button_glyph_join_draw(L"Press %a-button to Join",0,&box));restored();
  return 0;
 }
 """)
 
 
-def test_menu_toggle_defaults_off_and_generator_owns_screens():
+def test_menu_toggle_defaults_on_and_generator_owns_screens():
     config=(ROOT/'port/linux/src/port_config.c').read_text()
-    assert '"display.menu_button_glyphs", _config_boolean, "false"' in config
+    assert '"display.menu_button_glyphs", _config_boolean, "true"' in config
     from port_settings import settings_files
     for name,lines in settings_files().items():
         if 'controller_appearance' in name:
             assert (ROOT/'port/assets/menus/ce'/name).read_text()=='\n'.join(lines)
             assert 'MENU GLYPHS:' in '\n'.join(lines)
+
+
+def test_controller_shortcuts_use_the_existing_menu_actions(tmp_path):
+    source = (ROOT / 'port/linux/game/menu_functions.c').read_text()
+    functions = ('controller_child', 'controller_prompt_button', 'pc_menu_controller_button')
+    run_c(tmp_path, r"""
+#include <assert.h>
+#include <string.h>
+#include <wchar.h>
+#define NONE -1
+#define FALSE 0
+#define TRUE 1
+typedef int boolean;
+enum { BUTTON_A, BUTTON_B, BUTTON_X, BUTTON_Y };
+struct widget_instance {
+ char const *name;
+ int visible,disabled,definition_tag_index;
+ struct widget_instance *child,*next,*focused_child;
+ int type;
+};
+static struct { int capturing, proposed; } pad_editor = {NONE,NONE};
+static struct { int capturing_control; } controls_screen = {NONE};
+static struct widget_instance *pressed;
+static int enabled=1, dispatched, xbox, editing;
+static int text_field_editing(struct widget_instance *row){return editing;}
+static int menu_xbox_selection(void){return xbox;}
+static int menu_controller_navigation(short port){return enabled && !port;}
+static int pc_menu_tag(int index){return 1;}
+static int mods_move(struct widget_instance *row,short places){pressed=row;dispatched=places;return 1;}
+static int pc_menu_string_index(int index){return index;}
+static int pc_menu_setting_get(int index){return index==1;}
+static int ui_widget_port_dispatch_event(struct widget_instance *w,short button,short port,boolean *deleted){
+ assert(!port);pressed=w;dispatched=button;return 1;
+}
+#define browser_controller_button(s,b,p,d) 0
+#define lobby_controller_button(s,b,p,d) 0
+""" + '\n'.join(function(source, name) for name in functions) + r"""
+int main(void){
+ struct widget_instance screen={"controller_appearance_screen",1},list={"options_menu",1};
+ struct widget_instance row={"op_menu_button_glyphs",1},spinner={"menu_button_glyphs_spinner",1,0,1};
+ struct widget_instance bar={"button_bar",1},defaults={"button_defaults",1},ok={"button_ok",1};
+ struct widget_instance manager={"player_profile_manager_screen",1};
+ struct widget_instance cancel={"confirm_delete_profile_button_cancel",1};
+ struct widget_instance create={"playlist_button_new",1},remove_button={"playlist_button_delete",1};
+ boolean deleted=1;
+ spinner.type=2;
+ screen.focused_child=&list;list.child=&bar;list.focused_child=&row;row.focused_child=&spinner;
+ bar.child=&defaults;defaults.next=&ok;
+ assert(controller_prompt_button(bar.name,defaults.name,L"DEFAULTS")==BUTTON_Y);
+ assert(!pc_menu_controller_button(&screen,BUTTON_Y,0,FALSE,&deleted));
+ xbox=1;
+ assert(pc_menu_controller_button(&screen,BUTTON_Y,0,FALSE,&deleted)&&pressed==&defaults);
+ assert(controller_prompt_button("map_vote_list","map_vote_button_lobby",L"LOBBY")==BUTTON_B);
+ assert(controller_prompt_button("button_bar","button_ok",L"JOIN GAME")==BUTTON_A);
+ xbox=0;
+ assert(pc_menu_controller_button(&screen,BUTTON_Y,0,TRUE,&deleted)&&pressed==&defaults&&!deleted&&dispatched==BUTTON_A);
+ assert(pc_menu_controller_button(&screen,BUTTON_A,0,TRUE,&deleted)&&pressed==&ok&&dispatched==BUTTON_A);
+ spinner.type=1;
+ assert(!pc_menu_controller_button(&screen,BUTTON_A,0,TRUE,&deleted));
+ spinner.type=2;spinner.definition_tag_index=0;
+ assert(!pc_menu_controller_button(&screen,BUTTON_A,0,TRUE,&deleted));
+ defaults.disabled=1;
+ assert(!pc_menu_controller_button(&screen,BUTTON_Y,0,TRUE,&deleted));
+ defaults.disabled=0;bar.visible=0;
+ assert(!pc_menu_controller_button(&screen,BUTTON_Y,0,TRUE,&deleted));
+ bar.visible=1;screen.name="controller_remapping_screen";pad_editor.capturing=0;
+ assert(!pc_menu_controller_button(&screen,BUTTON_Y,0,TRUE,&deleted));
+ pad_editor.capturing=NONE;enabled=0;
+ assert(!pc_menu_controller_button(&screen,BUTTON_Y,0,TRUE,&deleted));
+ screen.name="server_settings_screen";
+ assert(!pc_menu_controller_button(&screen,BUTTON_A,0,TRUE,&deleted));
+ assert(!pc_menu_controller_button(&screen,BUTTON_X,0,TRUE,&deleted));
+ enabled=1;
+ assert(controller_prompt_button(bar.name,ok.name,L"START GAME")==BUTTON_X);
+ xbox=1;
+ editing=1;
+ assert(!pc_menu_controller_button(&screen,BUTTON_X,0,FALSE,&deleted));
+ editing=0;
+ assert(pc_menu_controller_button(&screen,BUTTON_X,0,FALSE,&deleted)&&pressed==&ok);
+ xbox=0;
+ assert(!pc_menu_controller_button(&screen,BUTTON_A,0,TRUE,&deleted));
+ assert(pc_menu_controller_button(&screen,BUTTON_X,0,TRUE,&deleted)&&pressed==&ok&&dispatched==BUTTON_A);
+ ok.disabled=1;
+ assert(!pc_menu_controller_button(&screen,BUTTON_X,0,TRUE,&deleted));
+ ok.disabled=0;
+ row.focused_child=NULL;
+ assert(!pc_menu_controller_button(&screen,BUTTON_A,0,TRUE,&deleted));
+ assert(pc_menu_controller_button(&screen,BUTTON_X,0,TRUE,&deleted)&&pressed==&ok&&dispatched==BUTTON_A);
+ assert(controller_prompt_button("lobby_button_bar","lobby_button_host_start",L"START GAME")==BUTTON_A);
+ screen.name="indicator_options_screen";list.name="indicator_options_menu";
+ bar.name="indicator_button_bar";ok.name="indicator_button_ok";row.focused_child=&spinner;
+ assert(pc_menu_controller_button(&screen,BUTTON_A,0,TRUE,&deleted)&&pressed==&ok&&dispatched==BUTTON_A);
+ ok.disabled=1;
+ assert(!pc_menu_controller_button(&screen,BUTTON_A,0,TRUE,&deleted));
+ ok.disabled=0;row.focused_child=NULL;
+ assert(!pc_menu_controller_button(&screen,BUTTON_A,0,TRUE,&deleted));
+ screen.name="quit_screen";screen.focused_child=&bar;bar.name="quit_button_bar";
+ bar.focused_child=bar.child=&cancel;cancel.next=&ok;ok.name="quit_button_ok";
+ ok.definition_tag_index=1;cancel.definition_tag_index=2;
+ assert(pc_menu_controller_button(&screen,BUTTON_A,0,TRUE,&deleted)&&pressed==&ok);
+ assert(!pc_menu_controller_button(&screen,BUTTON_B,0,TRUE,&deleted));
+ screen.name="confirm_delete_profile_modal_fu";bar.name="confirm_delete_profile_button_b";
+ ok.name=cancel.name="confirm_delete_profile_button_";
+ assert(controller_prompt_button(bar.name,cancel.name,L"CANCEL")==BUTTON_B);
+ assert(!pc_menu_controller_button(&screen,BUTTON_B,0,TRUE,&deleted));
+ assert(pc_menu_controller_button(&screen,BUTTON_A,0,TRUE,&deleted)&&pressed==&ok);
+ screen.name="gametype_select_screen";screen.focused_child=&list;list.name="playlist_select_list";
+ bar.name="playlist_button_bar";bar.child=&create;create.next=&remove_button;
+ assert(controller_prompt_button(bar.name,create.name,L"CREATE NEW")==BUTTON_X);
+ assert(controller_prompt_button(bar.name,remove_button.name,L"DELETE")==BUTTON_Y);
+ assert(pc_menu_controller_button(&screen,BUTTON_X,0,TRUE,&deleted)&&pressed==&create&&dispatched==BUTTON_A);
+ assert(pc_menu_controller_button(&screen,BUTTON_Y,0,TRUE,&deleted)&&pressed==&remove_button&&dispatched==BUTTON_A);
+ xbox=1;
+ assert(pc_menu_controller_button(&screen,BUTTON_Y,0,TRUE,&deleted)&&pressed==&create);
+ assert(pc_menu_controller_button(&screen,BUTTON_X,0,TRUE,&deleted)&&pressed==&remove_button);
+ assert(pc_menu_controller_button(&screen,BUTTON_Y,0,FALSE,&deleted)&&pressed==&create);
+ assert(!pc_menu_controller_button(&screen,BUTTON_X,0,FALSE,&deleted));
+ xbox=0;
+ pressed=NULL;create.visible=0;remove_button.disabled=1;
+ assert(pc_menu_controller_button(&screen,BUTTON_X,0,TRUE,&deleted)&&!pressed);
+ assert(pc_menu_controller_button(&screen,BUTTON_Y,0,TRUE,&deleted)&&!pressed);
+ screen.name="mods_screen";list.name="mods_list";
+ assert(controller_prompt_button("button_bar","button_up",L"MOVE UP")==BUTTON_Y);
+ assert(controller_prompt_button("button_bar","button_down",L"MOVE DOWN")==BUTTON_X);
+ assert(pc_menu_controller_button(&screen,BUTTON_X,0,TRUE,&deleted)&&pressed==&row&&dispatched==1);
+ assert(pc_menu_controller_button(&screen,BUTTON_Y,0,TRUE,&deleted)&&pressed==&row&&dispatched==-1);
+ screen.name="player_profile_manager";screen.focused_child=&manager;
+ assert(controller_prompt_button("profile_manager_button_bar","profile_manager_button_new",L"CREATE NEW")==BUTTON_X);
+ assert(controller_prompt_button("profile_manager_button_bar","profile_manager_button_delete",L"DELETE")==BUTTON_Y);
+ assert(pc_menu_controller_button(&screen,BUTTON_X,0,TRUE,&deleted)&&pressed==&manager&&dispatched==BUTTON_Y);
+ assert(pc_menu_controller_button(&manager,BUTTON_Y,0,TRUE,&deleted)&&pressed==&manager&&dispatched==BUTTON_X);
+ assert(!pc_menu_controller_button(&manager,BUTTON_A,0,TRUE,&deleted));
+ xbox=1;
+ assert(!pc_menu_controller_button(&manager,BUTTON_Y,0,TRUE,&deleted));
+ assert(!pc_menu_controller_button(&manager,BUTTON_X,0,TRUE,&deleted));
+ xbox=0;
+ enabled=0;
+ assert(!pc_menu_controller_button(&screen,BUTTON_X,0,TRUE,&deleted));
+ assert(!pc_menu_controller_button(&manager,BUTTON_Y,0,TRUE,&deleted));
+ return 0;
+}
+""")
 
 
 def test_legend_expansion_moves_text_and_hit_target_together(tmp_path):
@@ -225,5 +488,53 @@ int main(void){
  assert(!menu_functions_glyph_offset(&a)&&!menu_functions_glyph_offset(&b));
  parent.definition_tag_index=5;assert(menu_functions_glyph_button(&a,NONE)==NONE);
  return 0;
+}
+""")
+
+
+def test_map_error_uses_the_visible_dismiss_target(tmp_path):
+    draw = function((ROOT/"port/linux/game/menu_functions.c").read_text(), "menu_functions_glyph_text")
+    run_c(tmp_path, r"""
+#include <assert.h>
+#include <string.h>
+typedef int boolean;
+typedef struct { short x0,y0,x1,y1; } rectangle2d;
+enum { FALSE, TRUE, BUTTON_A, _error_network_server_shut_down, _error_network_connection_lost };
+struct widget_instance {
+    struct widget_instance *parent, *child, *focused_child;
+    const char *name;
+    int type, widget_is_error_dialog, horizontal_offset;
+    struct { struct { short string_list_index; } text_box; } parameters;
+};
+#define pc_menu_tag(index) FALSE
+#define menu_draw_selected_text(...) ((void)0)
+#define menu_option_label(widget, bounds) FALSE
+#define join4_text(...) FALSE
+static int drawn, targets, available, port_message;
+static boolean menu_error_prompt(rectangle2d footer, boolean message) {
+    assert(footer.x0==192 && footer.x1==432 && footer.y0==310 && footer.y1==330);
+    drawn++; port_message=message;
+    return available;
+}
+static void ui_widget_port_button_target(struct widget_instance *widget, rectangle2d *bounds, short button) {
+    assert(button==BUTTON_A && bounds->x0==192 && bounds->x1==432 && bounds->y0==310 && bounds->y1==330);
+    targets++;
+}
+""" + draw + r"""
+int main(void) {
+    struct widget_instance root={0}, dialog={0}, text={0}, dismiss={0};
+    rectangle2d bounds={245,310,445,332};
+    root.widget_is_error_dialog=1;
+    dialog.parent=&root; dialog.child=&text; dialog.name="dialog";
+    dismiss.name="=dismiss"; dismiss.parent=&dialog; dismiss.horizontal_offset=245;
+    text.type=1; text.horizontal_offset=192;
+    assert(!menu_functions_glyph_text(&dismiss,&bounds,NULL) && !drawn);
+    assert(!menu_functions_glyph_text(&dismiss,&bounds,&dialog) && !drawn);
+    assert(!menu_functions_glyph_text(&dismiss,&bounds,&text) && drawn==1 && !targets);
+    available=1;
+    assert(menu_functions_glyph_text(&dismiss,&bounds,&text) && port_message && targets==1);
+    text.parameters.text_box.string_list_index=_error_network_connection_lost;
+    assert(menu_functions_glyph_text(&dismiss,&bounds,NULL) && !port_message && targets==2);
+    return 0;
 }
 """)

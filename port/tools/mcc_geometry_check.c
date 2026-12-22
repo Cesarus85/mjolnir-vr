@@ -43,6 +43,8 @@ char temporary[256];
 static int active_buffers,created_buffers,fail_at=-1;
 static struct vertex_buffer *model_buffers[8192];
 static unsigned model_buffer_count;
+static uint32_t bsp_checksum = 2166136261u;
+static uint32_t strip_checksum = 2166136261u;
 
 void error(short priority,char const *format,...) {
     va_list args; (void)priority;
@@ -62,16 +64,25 @@ boolean rasterizer_vertex_buffer_new(struct vertex_buffer *b,long type,long coun
     if (count<=0 || bytes!=count*rasterizer_geometry_get_vertex_size((short)type)) exit(4);
     b->hardware_format=malloc(1); if (!b->hardware_format) exit(5);
     b->type=(short)type; b->count=count; b->offset=0; b->base_address=(void *)vertices;
-    if (model_buffer_count==8192) exit(9);
-    model_buffers[model_buffer_count++]=b;
+    if (type == _rasterizer_vertex_type_model_compressed) {
+        if (model_buffer_count==8192) exit(9);
+        model_buffers[model_buffer_count++]=b;
+    } else {
+        long i;
+        for (i=0;i<bytes;i++)
+            bsp_checksum=(bsp_checksum^((unsigned char const *)vertices)[i])*16777619u;
+    }
     active_buffers++; created_buffers++; return TRUE;
 }
 void rasterizer_vertex_buffer_delete(struct vertex_buffer *b) {
     if (b->hardware_format) { free(b->hardware_format); b->hardware_format=NULL; active_buffers--; }
 }
 boolean rasterizer_triangle_buffer_new(struct triangle_buffer *b,short type,long count,void const *data) {
+    long i;
     if (created_buffers==fail_at) return FALSE;
     if (type!=1 || count<=0 || !data) exit(6);
+    for (i=0;i<count+2;i++)
+        strip_checksum=(strip_checksum^((word const *)data)[i])*16777619u;
     b->hardware_format=malloc(1); if (!b->hardware_format) exit(5);
     b->type=type; b->count=count; b->base_address=(void *)data;
     active_buffers++; created_buffers++; return TRUE;
@@ -208,6 +219,8 @@ int main(int argc,char **argv) {
     printf("converted=%d\ncreated_buffers=%d\nactive_buffers=%d\npalette_parts=%d\npalette_sum=%d\n",
         success,created_buffers,active_buffers,palette_parts,palette_sum);
     printf("shader_sum=%d\nmaximum_triangles=%ld\n",shader_sum,maximum_triangles);
+    printf("bsp_checksum=%08lx\n",(unsigned long)bsp_checksum);
+    printf("strip_checksum=%08lx\n",(unsigned long)strip_checksum);
     printf("unlightmapped_surfaces=%lld\n",unlightmapped_surfaces);
     if (mcc_geometry_part_valid(&r,r.tags)) return 11;
     if (active_buffers || r.geometry) return 8;

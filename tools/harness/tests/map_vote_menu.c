@@ -260,8 +260,31 @@ static short menu_panel_text(rectangle2d const *box, wchar_t const *text, boolea
 	last_line = *box;
 	return 40;
 }
+static int glowing_names;
+static void menu_panel_name(rectangle2d const *box, wchar_t const *text, short alignment,
+	real scale, pixel32 color, boolean align_capitals, boolean selected)
+{
+	if (selected) glowing_names++;
+	menu_panel_text(box, text, TRUE, alignment == MENU_PANEL_CENTER, scale, color);
+}
 static void menu_panel_prompt(rectangle2d const *box, short button, short port, wchar_t const *before,
 	wchar_t const *after, boolean highlighted) {}
+
+static boolean xbox_style;
+static wchar_t const *vote_prompt;
+
+static boolean menu_xbox_prompts(void)
+{
+	return xbox_style;
+}
+
+static boolean menu_xbox_prompt(rectangle2d bounds, short button, short port, wchar_t const *caption,
+	boolean focused, real alpha, short alignment)
+{
+	CHECK(button == 0 && port == 1 && alignment == MENU_PANEL_CENTER, "wrong vote button or player");
+	vote_prompt = caption;
+	return TRUE;
+}
 
 #include "handlers.h"
 
@@ -380,9 +403,12 @@ int main(int argc, char **argv)
 			heard.count = count;
 			menu_map_vote_bounds(count, count - 1, &card);
 			arrow_count = 0;
+			glowing_names = 0;
 			menu_map_vote_choice(&card, &heard, count - 1, FALSE);
+			CHECK(!glowing_names, "inactive map name glows");
 			CHECK(!arrow_count, "arrows on inactive choice");
 			menu_map_vote_choice(&card, &heard, count - 1, TRUE);
+			CHECK(glowing_names == 1, "focused map name must glow");
 			CHECK(arrow_count == (count >= 6 ? 6 : 0), "arrows belong on grids only");
 			if (count < 6)
 				continue;
@@ -465,6 +491,16 @@ int main(int argc, char **argv)
 		list.focused_child = &rows[3];
 		map_vote_update(&list);
 		CHECK(map_vote_screen.preview_since == now, "did not restart fade after changing focus");
+		CHECK(!vote_prompt, "Xbox prompt on the default ballot");
+		xbox_style = TRUE;
+		menu_map_vote_details(&panel, &heard, 2, TRUE, 1, 500);
+		CHECK(vote_prompt && !wcscmp(vote_prompt, L"VOTE"), "wrong prompt for the current vote");
+		menu_map_vote_details(&panel, &heard, 3, TRUE, 1, 500);
+		CHECK(vote_prompt && !wcscmp(vote_prompt, L"CHANGE VOTE"), "wrong prompt for another choice");
+		heard.winner = 3;
+		vote_prompt = NULL;
+		menu_map_vote_details(&panel, &heard, 3, TRUE, 1, 500);
+		CHECK(!vote_prompt, "winner still offers a vote");
 	}
 	else if (!strcmp(argv[1], "focus"))
 	{
