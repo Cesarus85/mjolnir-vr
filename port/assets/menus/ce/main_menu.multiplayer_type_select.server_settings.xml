@@ -248,6 +248,7 @@
 		<string text="Players from the Server Browser must type it to\njoin (an invite link needs none). Enter sets it."/>
 		<string text="Sharing Custom Edition maps and MCC packages\nwith joining players, and how fast."/>
 		<string text="Listed for everyone through the brokers, and on\nthe master servers with your publisher key."/>
+		<string text="The name shown in your local lobby. Enter changes it."/>
 		<string text="Play the normal campaign mission."/>
 		<string text="Allied AI fighting alongside players in Firefight\n(Marines, Sentinels or Elites), reinforced each wave."/>
 		<string text="Survival: endless free-roam waves across the arena.\nAllies follow players; chase Best Wave and Top-5 score."/>

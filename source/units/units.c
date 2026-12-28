@@ -4643,6 +4643,9 @@ boolean unit_throw_grenade_begin(
 					unit->unit.grenade_throw_state =
 						_unit_grenade_throw_wind_up;
 					unit->unit.grenade_throw_ticks = 0;
+					/* port: a client tells the throws it has seen from those
+					it missed (network_objects.c) */
+					network_objects_note_grenade_throw(unit_index, unit->unit.current_grenade_index);
 
 					animation_graph = animation_graph_definition_get(
 						unit_definition->object.animation_graph.index);
@@ -12766,7 +12769,12 @@ void unit_network_drop_weapon(
 	if (weapon_index == NONE)
 		return;
 	if (unit->unit.current_weapon_index == slot)
+	{
+		/* (its trigger let go of: only its unit's updates change that, so one
+		held as it is dropped would fire the magazine out on the ground) */
+		weapon_put_away(weapon_index, TRUE);
 		first_person_weapon_message_from_unit(unit_index, 13);
+	}
 	unit_drop_item(unit_index, weapon_index);
 	unit_network_forget_weapon(unit_index, slot);
 }

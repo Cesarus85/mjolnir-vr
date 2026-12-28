@@ -116,6 +116,7 @@ symbols in this file:
 #include "network_votekick.h" /* port: port/linux/game/network_votekick.c */
 #include "firefight.h" /* port: port/linux/game/firefight.c */
 #include "headhunter.h" /* port: port/linux/game/headhunter.c */
+#include "halo_keyboard.h" /* port: port/linux/src/xinput_sdl.c */
 #include "text/font_group.h"
 #include "text/text_group.h"
 #include "units/unit_definitions.h"
@@ -1329,6 +1330,7 @@ void hud_draw_player_names_vr(
 static void hud_draw_player_names_now(
 	boolean vr_apart)
 {
+	boolean teammates_shown = halo_teammate_names_shown(); /* port: controls.teammate_names */
 	short setting = hud_player_names_setting();
 	long player_index = local_player_get_player_index(render.local_player_index);
 	struct data_iterator iterator;
@@ -1351,7 +1353,8 @@ static void hud_draw_player_names_now(
 	{
 		/* (allies as the game's triangles tell them: the same team) */
 		boolean ally = player->team_index == team_index;
-		boolean shown = !(setting == _player_names_none || (ally && setting == _player_names_enemies) ||
+		boolean shown = !(setting == _player_names_none ||
+			(ally && (setting == _player_names_enemies || !teammates_shown)) ||
 			(!ally && setting == _player_names_allies));
 
 		if (iterator.datum_index == player_index || player->unit_index == NONE)

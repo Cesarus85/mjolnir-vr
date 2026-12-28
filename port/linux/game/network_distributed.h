@@ -196,6 +196,9 @@ enum
 
 	/* Permission to use a local shield look. Older builds ignore it. */
 	_distributed_message_shield_look = 113,
+	/* whether the players may have the kill feed (network.kill_feed). Older
+	builds ignore it. */
+	_distributed_message_kill_feed = 114,
 
 	/* The VR port's own messages, numbered far past the game's (240 on),
 	so that messages upstream adds never take their numbers: a build
@@ -400,6 +403,9 @@ real distributed_vitality_unpack(word value);
 (machine_index; NONE: the host's own) */
 void distributed_send_notice(char const *text);
 void distributed_send_notice_to_machine(long machine_index, char const *text);
+/* a client may lack the actor that killed the player */
+boolean network_distributed_player_killed_by_biped(long dead_player_index);
+
 /* (the host) a player's multi-kill among everyone's chat lines, as the
 announcer names it (game_engine.c): two kills a Double Kill, three a Triple
 Kill, four or more a Killtacular; nothing on a client */
@@ -530,6 +536,10 @@ void network_objects_handle_synchronized(void);
 /* (host_time: the message's, the host's tick its states are of) */
 void network_objects_handle_states(void const *entries, short count, long host_time);
 void network_objects_handle_inventories(void const *entries, short count);
+/* a client: how many grenades of a type its copy of another player's unit is
+to have, as the host says it carries count; one fewer than before that the
+copy did not throw is thrown now */
+short network_objects_client_grenade_count(long unit_index, short grenade_type, short count, boolean may_have_thrown);
 /* (a client) its own player picked up the weapon, to ready once its unit has it */
 void network_objects_client_picked_up_weapon(short local_player_index, long unit_index, long definition_index);
 void network_objects_handle_vehicle_prediction(long machine_index, void const *entries, short count);
@@ -566,11 +576,17 @@ void network_objects_vehicle_written(long object_index, real_point3d const *befo
 	real_vector3d const *before_forward, real_vector3d const *before_up, short kind);
 /* a unit in the vehicle's seat as the host has it (NONE: in none) */
 void network_objects_set_seat(long unit_index, long vehicle_index, short seat_index);
+/* (the host) a vehicle's own looping effect pushes it this tick */
+void network_objects_note_own_push(long vehicle_index);
 /* (the host) the ticks between sends to a machine of a unit at position, by
 how near that machine's players are (network_actors.c) */
 short network_objects_send_period(long machine_index, real_point3d const *position);
 
 /* ---------- prototypes/NETWORK_DAMAGE.C */
+
+struct damage_data;
+boolean network_damage_vehicle_effect(long object_index, long owner_object_index, long definition_index);
+void network_damage_from_effect(struct damage_data *damage, long attached_object_index);
 
 void network_damage_new_game(void);
 /* the host: a grenade a player's unit threw (units.c), whose damage that

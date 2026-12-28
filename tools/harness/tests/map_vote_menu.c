@@ -6,6 +6,7 @@ Run the menu against a client's successive ballot snapshots.
 
 #include "harness.h"
 #include <wchar.h>
+#include <stdlib.h>
 #include <math.h>
 
 #define MIN(a,b) ((a) < (b) ? (a) : (b))
@@ -95,14 +96,16 @@ static struct bitmap_data picture_bitmap = {256, 256};
 #define mcc_menu_preview_bitmap(index, source) NULL
 #define custom_edition_maps_campaign_level(frame) ((frame) == 0x3002 ? 2 : NONE)
 #define custom_edition_maps_picture(tag, frame) ((*(frame) == 0x4001 || *(frame) == 0x3002) ? &picture_bitmap : NULL)
-#define bitmap_group_get_bitmap_from_sequence(tag, sequence, frame) (&picture_bitmap)
+static boolean separate_placeholder;
+#define bitmap_group_get_bitmap_from_sequence(tag, sequence, frame) (separate_placeholder ? &panel_bitmap : &picture_bitmap)
 
 static rectangle2d connection;
 static rectangle2d arrows[6];
 static int arrow_count, shadows, glyphs;
 static rectangle2d thumbnail, last_line;
 static char const *picture_style = "default";
-static rectangle2d borders[4], drawn;
+static rectangle2d borders[4], drawn, crop;
+static struct bitmap_data artwork = {512, 256};
 static int sides;
 static char const *config_string(char const *key)
 {
@@ -133,6 +136,17 @@ static void draw_bitmap_in_rect(struct bitmap_data *bitmap, rectangle2d *box, re
 	}
 	CHECK(arrow_count < 6, "too many chevrons");
 	arrows[arrow_count++] = *box;
+}
+
+static void ui_widget_port_draw_portrait(struct bitmap_data *bitmap, rectangle2d *box, rectangle2d *source)
+{
+	if (bitmap == &artwork)
+	{
+		crop = *source;
+		drawn = *box;
+	}
+	else
+		draw_bitmap_in_rect(bitmap, box, source, NULL, 0xFFFFFFFF, NULL, TRUE);
 }
 
 static void ui_widget_port_draw_panel_section(struct bitmap_data *bitmap, rectangle2d *box, rectangle2d *source)
@@ -219,6 +233,13 @@ static void rasterizer_psuedo_dynamic_screen_quad_draw(struct rasterizer_dynamic
 				check_corner(corner_box.x1 - x, y - corner_box.y0);
 		}
 
+		if (separate_placeholder)
+		{
+			CHECK(quad[i].texture_coordinates.x >= -0.0001f && quad[i].texture_coordinates.x <= 1.0001f &&
+				quad[i].texture_coordinates.y >= -0.0001f && quad[i].texture_coordinates.y <= 1.0001f,
+				"sampled outside the local CE picture");
+			continue;
+		}
 		CHECK(quad[i].texture_coordinates.x >= -0.0001f && quad[i].texture_coordinates.x <= 139.001f / 256 &&
 			quad[i].texture_coordinates.y >= -0.0001f && quad[i].texture_coordinates.y <= 113.001f / 256,
 			"sampled atlas padding");
@@ -286,7 +307,89 @@ static boolean menu_xbox_prompt(rectangle2d bounds, short button, short port, wc
 	return TRUE;
 }
 
+static struct map_catalog *catalogue;
+static int reading, requests, disposed;
+static struct map_preview pending;
+
+void map_repository_open_previews(int online)
+{
+	CHECK(!online, "ignored offline catalogue");
+	reading = TRUE;
+}
+int map_repository_previews_active(void) { return reading; }
+void map_repository_close(void) { reading = FALSE; }
+
+struct map_catalog *map_repository_take(int *state)
+{
+	struct map_catalog *result = catalogue;
+
+	catalogue = NULL;
+	*state = REPOSITORY_CACHED;
+	return result;
+}
+
+int map_repository_request(struct map_listing const *listing, int details)
+{
+	CHECK(!details && !strcmp(listing->filename, "Two.map"), "wrong ballot image");
+	strcpy(pending.digest, listing->digest);
+	requests++;
+	return TRUE;
+}
+
+int map_repository_take_preview(struct map_preview *result)
+{
+	if (!pending.rgba)
+		return FALSE;
+	*result = pending;
+	pending.rgba = NULL;
+	return TRUE;
+}
+
+static void mods_picture_create(struct mod_picture *entry, unsigned char const *rgba,
+	unsigned long width, unsigned long height)
+{
+	entry->bitmap = &artwork;
+	set_rectangle2d(&entry->source, 0, 0, 512, 256);
+}
+
+static void mods_picture_dispose(struct mod_picture *entry)
+{
+	if (entry->bitmap)
+		disposed++;
+	entry->bitmap = NULL;
+}
+
+/* cseries.h redirects free to the game's tracking heap in debug builds. */
+#define free(pointer) CHECK(FALSE, "preview sent %p to debug_free", (void *)(pointer))
 #include "handlers.h"
+#undef free
+
+static void preview_catalogue(void)
+{
+	char const *names[] = { "ambiguous.map", "missing.map", "Two.map" };
+	short row;
+
+	catalogue = calloc(1, sizeof(*catalogue) + 3 * sizeof(struct map_listing));
+	catalogue->authenticated = TRUE;
+	catalogue->count = 3;
+	for (row = 0; row < 3; row++)
+	{
+		struct map_listing *map = &catalogue->maps[row];
+
+		strcpy(map->filename, names[row]);
+		map->archived = TRUE;
+		map->halomaps = row + 1;
+		if (row != 1)
+			strcpy(map->image, "view.jpg");
+		map->digest[0] = 'a' + row;
+	}
+	catalogue->maps[0].shared_name = TRUE;
+}
+
+static void level_thumbnail(short screen, char const *level, rectangle2d const *box, short style)
+{
+	menu_lobby_thumbnail(screen, level, menu_ce_preview_name(level), box, style);
+}
 
 int main(int argc, char **argv)
 {
@@ -306,6 +409,112 @@ int main(int argc, char **argv)
 	}
 	rows[8].name = "map_vote_button_lobby";
 	rows[8].visible = TRUE;
+	if (!strcmp(argv[1], "servers"))
+	{
+		rectangle2d card = { 10, 10, 93, 77 };
+		char const *name = browser_ce_preview("two", P2P_MAP_CE);
+		char clipped[P2P_LISTING_MAP_SIZE + 1];
+
+		memset(clipped, 'a', sizeof(clipped) - 1);
+		clipped[sizeof(clipped) - 1] = 0;
+		CHECK(name && !browser_ce_preview("two", P2P_MAP_UNKNOWN) &&
+			!browser_ce_preview("two", P2P_MAP_MCC) && !browser_ce_preview("two", P2P_MAP_XBOX) &&
+			!browser_ce_preview(clipped, P2P_MAP_CE), "guessed a CE filename");
+		separate_placeholder = TRUE;
+		menu_lobby_thumbnail(MENU_PREVIEW_BROWSER, NULL, name, &card, MENU_THUMBNAIL_ROW);
+		menu_map_previews_dispose(MENU_PREVIEW_BROWSER);
+		CHECK(!reading && !previews.screen, "closing while scrolling kept the preview open");
+		level_thumbnail(MENU_PREVIEW_LOBBY, "custom_maps\\one", &card, MENU_THUMBNAIL_PREVIEW);
+		CHECK(!reading, "ignored local lobby art");
+		menu_map_previews_dispose(MENU_PREVIEW_LOBBY);
+		preview_catalogue();
+		menu_lobby_thumbnail(MENU_PREVIEW_BROWSER, NULL, name, &card, MENU_THUMBNAIL_ROW);
+		CHECK(!reading, "opened the catalogue while scrolling");
+		now += 250;
+		menu_lobby_thumbnail(MENU_PREVIEW_BROWSER, NULL, name, &card, MENU_THUMBNAIL_ROW);
+		CHECK(reading && requests == 1, "no preview for the selected internet game");
+		menu_lobby_thumbnail(MENU_PREVIEW_BROWSER, NULL, "missing", &card, MENU_THUMBNAIL_ROW);
+		pending.rgba = malloc(4);
+		now += 250;
+		menu_lobby_thumbnail(MENU_PREVIEW_BROWSER, NULL, "missing", &card, MENU_THUMBNAIL_ROW);
+		CHECK(!previews.entries[0].picture.bitmap && !pending.rgba && requests == 1,
+			"showed the previous server's picture");
+		level_thumbnail(MENU_PREVIEW_BROWSER, "custom_maps\\TWO", &card, MENU_THUMBNAIL_BORDERED);
+		now += 250;
+		level_thumbnail(MENU_PREVIEW_BROWSER, "custom_maps\\TWO", &card, MENU_THUMBNAIL_BORDERED);
+		CHECK(requests == 2 && previews.catalog, "did not reuse the catalogue for system link");
+		pending.rgba = malloc(4);
+		level_thumbnail(MENU_PREVIEW_BROWSER, "custom_maps\\TWO", &card, MENU_THUMBNAIL_BORDERED);
+		CHECK(sides == 4 && lobby_browser_map_state(name, P2P_MAP_CE) == P2P_LOBBY_MAP_DOWNLOADABLE,
+			"preview changed installation state or lost its border");
+		preview_catalogue();
+		level_thumbnail(MENU_PREVIEW_LOBBY, "custom_maps\\two", &card, MENU_THUMBNAIL_PREVIEW);
+		menu_map_previews_dispose(MENU_PREVIEW_BROWSER);
+		CHECK(requests == 3 && reading && disposed == 1, "browser closed the lobby's preview");
+		pending.rgba = malloc(4);
+		sides = 0;
+		level_thumbnail(MENU_PREVIEW_LOBBY, "custom_maps\\two", &card, MENU_THUMBNAIL_BORDERED);
+		CHECK(sides == 4, "missing lobby picture");
+		level_thumbnail(MENU_PREVIEW_LOBBY, "custom_maps\\one", &card, MENU_THUMBNAIL_PREVIEW);
+		CHECK(disposed == 2 && requests == 3, "rotation retained a stale picture");
+		menu_map_previews_dispose(MENU_PREVIEW_LOBBY);
+		CHECK(!reading && !previews.catalog, "lobby kept its catalogue");
+
+		preview_catalogue();
+		level_thumbnail(MENU_PREVIEW_LOBBY, "custom_maps\\two", &card, MENU_THUMBNAIL_PREVIEW);
+		CHECK(requests == 4 && reading, "no preview before join");
+		map_repository_close();
+		preview_catalogue();
+		level_thumbnail(MENU_PREVIEW_LOBBY, "custom_maps\\two", &card, MENU_THUMBNAIL_PREVIEW);
+		CHECK(requests == 5 && reading, "cancelled join left a preview stuck");
+		strcpy(pending.digest, "different");
+		pending.rgba = malloc(4);
+		level_thumbnail(MENU_PREVIEW_LOBBY, "custom_maps\\two", &card, MENU_THUMBNAIL_PREVIEW);
+		CHECK(!previews.entries[0].picture.bitmap, "accepted another version's picture");
+		menu_map_previews_dispose(MENU_PREVIEW_LOBBY);
+
+		preview_catalogue();
+		catalogue->authenticated = FALSE;
+		level_thumbnail(MENU_PREVIEW_LOBBY, "custom_maps\\two", &card, MENU_THUMBNAIL_PREVIEW);
+		CHECK(!reading && requests == 5, "used an unsigned listing for a lobby picture");
+		menu_map_previews_dispose(MENU_PREVIEW_LOBBY);
+		return 0;
+	}
+	if (!strcmp(argv[1], "community"))
+	{
+		rectangle2d card = { 10, 10, 93, 77 };
+
+		separate_placeholder = TRUE;
+		heard.count = 6;
+		strcpy(heard.map_names[0], "custom_maps\\two");
+		strcpy(heard.map_names[1], "custom_maps\\TWO");
+		strcpy(heard.map_names[2], "mcc_maps\\two");
+		strcpy(heard.map_names[3], "two");
+		strcpy(heard.map_names[4], "custom_maps\\ambiguous");
+		strcpy(heard.map_names[5], "custom_maps\\missing");
+		map_vote_update(&list);
+		CHECK(!reading, "a legacy display name opened the repository");
+		heard.has_level_names = TRUE;
+		preview_catalogue();
+		map_vote_update(&list);
+		CHECK(reading && requests == 1 && previews.count == 3, "missing or duplicate ballot lookup");
+		map_vote_update(&list);
+		CHECK(reading && requests == 1, "second request before the worker replied");
+		pending.rgba = malloc(4);
+		map_vote_update(&list);
+		CHECK(!reading && requests == 1 && preview_for("TWO.map")->picture.bitmap == &artwork,
+			"no preview for a missing map");
+		vote_thumbnail(heard.map_names[0], &card, MENU_THUMBNAIL_BORDERED, NULL);
+		CHECK(sides == 4 && drawn.x0 >= card.x0 && drawn.x1 <= card.x1, "ballot did not draw the image");
+		heard.round++;
+		heard.count = 3;
+		strcpy(heard.map_names[0], "two");
+		strcpy(heard.map_names[1], "mcc_maps\\two");
+		strcpy(heard.map_names[2], "custom_maps\\one");
+		map_vote_update(&list);
+		CHECK(!reading && disposed == 1 && !previews.count, "stale preview in a new vote");
+		return 0;
+	}
 	if (!strcmp(argv[1], "glyphs"))
 	{
 		rectangle2d line = { 100, 20, 301, 37 }, panel = {400, 83, 620, 396}, card;
@@ -587,6 +796,52 @@ int main(int argc, char **argv)
 		CHECK(!memcmp(&drawn, &thumbnail, sizeof(drawn)) && sides == 4, "missing bordered picture");
 		CHECK(borders[0].y1 == drawn.y0 && borders[1].y0 == drawn.y1 &&
 			borders[2].x1 == drawn.x0 && borders[3].x0 == drawn.x1, "border does not wrap picture");
+	}
+	else if (!strcmp(argv[1], "thumbnail-style"))
+	{
+		rectangle2d card = { 75, 77, 235, 401 }, strip = { 13, 108, 386, 160 }, box;
+		short style;
+
+		for (row = 0; row < 2; row++)
+		{
+			picture_style = row ? "original" : "default";
+			box = mods_preview_bounds(card, &style);
+			CHECK(style == (row ? MENU_THUMBNAIL_BORDERED : MENU_THUMBNAIL_PREVIEW), "side preview style");
+			box = mods_card_picture_bounds(card, &style);
+			CHECK(style == (row ? MENU_THUMBNAIL_BORDERED : MENU_THUMBNAIL_TILE), "card style");
+			CHECK(!row || (box.x0 == 85 && box.y0 == 87 && box.x1 == 225 && box.y1 == 201), "card inset");
+			mods_picture_number(box, L"#1");
+			CHECK(last_line.y0 > box.y0 && last_line.y1 < box.y1 && last_line.x0 > box.x0, "number outside card art");
+			for (count = 94; count <= 116; count += 22)
+			{
+				box = mods_row_picture_bounds(strip, count, &style);
+				CHECK(style == (row ? MENU_THUMBNAIL_BORDERED : MENU_THUMBNAIL_ROW), "filmstrip style");
+				CHECK(box.y0 > strip.y0 && box.y1 < strip.y1 && box.x0 > strip.x0 &&
+					box.x1 <= strip.x0 + count, "picture outside row");
+				if (row)
+					CHECK(box.y0 == strip.y0 + 7 && box.y1 == strip.y1 - 7, "cramped row border");
+				else
+				{
+					mods_picture_number(box, L"#12");
+					CHECK(last_line.y0 > box.y0 && last_line.y1 < box.y1 && last_line.x0 > box.x0, "number outside row art");
+				}
+			}
+		}
+	}
+	else if (!strcmp(argv[1], "artwork"))
+	{
+		rectangle2d frame = { 85, 87, 225, 201 };
+		struct mod_picture picture = { 0, &artwork, { 0, 0, 454, 256 } };
+
+		mods_picture_draw(&picture, frame, MENU_THUMBNAIL_BORDERED, NULL);
+		CHECK(sides == 4 && !memcmp(&drawn, &frame, sizeof(frame)), "letterboxed wide picture");
+		CHECK(crop.x0 == 70 && crop.x1 == 384 && !crop.y0 && crop.y1 == 256, "wide crop off centre");
+		CHECK(!picture.source.x0 && picture.source.x1 == 454, "changed cached picture");
+		sides = 0;
+		picture.source.x1 = 128;
+		mods_picture_draw(&picture, frame, MENU_THUMBNAIL_BORDERED, NULL);
+		CHECK(sides == 4 && !memcmp(&drawn, &frame, sizeof(frame)), "pillarboxed tall picture");
+		CHECK(crop.y0 == 76 && crop.y1 == 180 && !crop.x0 && crop.x1 == 128, "tall crop off centre");
 	}
 	else if (!strcmp(argv[1], "corners"))
 	{

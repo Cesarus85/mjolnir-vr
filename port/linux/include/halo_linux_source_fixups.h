@@ -12,6 +12,7 @@ The port's functions that the game's sources call, declared for them.
 
 /* port: port/linux/game/network_objects.c */
 void network_objects_preserve_scenery_permutations(short scenery_index, long object_index);
+void network_objects_note_grenade_throw(long unit_index, short grenade_type);
 
 /* Discard measured listener motion at camera cuts and lifecycle boundaries
 (source/sound/sound_manager.c). NONE resets every local listener. */
@@ -150,6 +151,8 @@ with last time made ready; and as it goes, its list of them kept
 (port/linux/src/xgpu_program_cache.c, the Android app's) */
 void halo_shader_programs_map_loaded(char const *map_name);
 void halo_shader_programs_map_disposed(void);
+void halo_surface_bloom_lightmap(int sand);
+void halo_surface_bloom_end(void);
 int halo_screen_bloom_active(void);
 void halo_screen_bloom(short x0, short y0, short x1, short y1);
 /* display.hdr's tone mapping of a window's 3D view, before its
